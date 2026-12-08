@@ -4,3 +4,6 @@ psycopg[binary]
 streamlit
 requests
 pytest
+pyjwt
+google-auth
+requests
