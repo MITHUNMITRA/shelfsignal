@@ -3,3 +3,4 @@ sqlmodel
 psycopg[binary]
 streamlit
 requests
+pytest
