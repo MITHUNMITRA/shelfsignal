@@ -11,7 +11,7 @@ import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Selector } from '@astryxdesign/core/Selector'
 import { Button } from '@astryxdesign/core/Button'
-import { SIGNED_OUT_EVENT, getJSON, getToken, setToken, type CatalogItem, type Location, type LoginResult, type StoreEvents, type User } from './api'
+import { SIGNED_OUT_EVENT, getJSON, today, getToken, setToken, type CatalogItem, type CountSchedule, type Order, type Transfer, type Location, type LoginResult, type StoreEvents, type User } from './api'
 import { Login } from './pages/Login'
 import { THRESHOLD, groupInvoices, isShort, latestCounts } from './analysis'
 import { Overview } from './pages/Overview'
@@ -19,16 +19,30 @@ import { Invoices } from './pages/Invoices'
 import { Counts } from './pages/Counts'
 import { Catalog } from './pages/Catalog'
 import { ShelfOrder } from './pages/ShelfOrder'
+import { CountHistory } from './pages/CountHistory'
+import { Waste } from './pages/Waste'
+import { Transfers } from './pages/Transfers'
+import { Ordering } from './pages/Ordering'
+import { OrderHistory } from './pages/OrderHistory'
+import { BalancesPage } from './pages/BalancesPage'
 
-type Page = 'overview' | 'invoices' | 'counts' | 'shelf' | 'catalog'
+type Page = 'overview' | 'invoices' | 'counts' | 'history' | 'waste' | 'transfers' | 'order' | 'orders' | 'balances' | 'shelf' | 'catalog'
 
-const PAGES: { id: Page; label: string; icon: string; title: string }[] = [
-  { id: 'overview', label: 'Overview', icon: '📊', title: 'Store overview' },
-  { id: 'invoices', label: 'Invoices', icon: '🧾', title: 'Invoices' },
-  { id: 'counts', label: 'Stock counts', icon: '📋', title: 'Stock counts' },
-  { id: 'shelf', label: 'Shelf order', icon: '🗂️', title: 'Shelf order' },
-  { id: 'catalog', label: 'Item catalog', icon: '📦', title: 'Item catalog' },
+// The menu, in sections
+const PAGES: { id: Page; label: string; icon: string; title: string; section: string }[] = [
+  { id: 'overview', label: 'Overview', icon: '📊', title: 'Store overview', section: 'Store' },
+  { id: 'counts', label: 'Stock counts', icon: '📋', title: 'Stock counts', section: 'Counting' },
+  { id: 'history', label: 'Count history', icon: '🗓️', title: 'Count history', section: 'Counting' },
+  { id: 'shelf', label: 'Shelf order', icon: '🗂️', title: 'Shelf order', section: 'Counting' },
+  { id: 'order', label: 'Order from vendors', icon: '🛒', title: 'Order from vendors', section: 'Buying' },
+  { id: 'orders', label: 'Order history', icon: '📜', title: 'Order history', section: 'Buying' },
+  { id: 'invoices', label: 'Invoices', icon: '🧾', title: 'Invoices', section: 'Buying' },
+  { id: 'waste', label: 'Waste', icon: '🗑️', title: 'Waste', section: 'Stock out' },
+  { id: 'transfers', label: 'Transfers', icon: '🔁', title: 'Transfers between stores', section: 'Stock out' },
+  { id: 'balances', label: 'Inventory balances', icon: '📒', title: 'Inventory balances', section: 'Food cost' },
+  { id: 'catalog', label: 'Item catalog', icon: '📦', title: 'Item catalog', section: 'Setup' },
 ]
+const SECTIONS = [...new Set(PAGES.map((p) => p.section))]
 
 const ROLE_LABEL: Record<User['role'], string> = { crew: 'Crew', manager: 'Manager', admin: 'Corporate admin' }
 
@@ -56,6 +70,7 @@ export default function App() {
   const [loadError, setLoadError] = useState<string>()
 
   // Look and feel, remembered in the browser between visits
+  const [showDisplay, setShowDisplay] = useState(false) // theme and color mode pickers, hidden until asked for
   const [themeSlug, setThemeSlug] = useState<ThemeSlug>((localStorage.getItem('theme') as ThemeSlug) ?? 'neutral')
   const [mode, setMode] = useState<'light' | 'dark' | 'system'>((localStorage.getItem('mode') as 'light' | 'dark' | 'system') ?? 'light')
   useEffect(() => { localStorage.setItem('theme', themeSlug); localStorage.setItem('mode', mode) }, [themeSlug, mode])
@@ -73,7 +88,18 @@ export default function App() {
   const activeStoreId = home ? String(home.store_id) : storeId
 
   // Reload a store's invoices and counts (when picked, and after saving)
-  const loadEvents = (id: string) => getJSON<StoreEvents>(`/stores/${id}/events`).then(setEvents)
+  const [missedToday, setMissedToday] = useState(0)
+  const [toReceive, setToReceive] = useState(0) // transfers on their way to this store
+  const [dueOrders, setDueOrders] = useState(0) // vendor orders due today or late
+  const loadEvents = (id: string) => {
+    getJSON<Order[]>(`/stores/${id}/orders?days=60`)
+      .then((list) => setDueOrders(list.filter((o) => o.status === 'ordered' && o.delivery_date <= today()).length)).catch(() => {})
+    getJSON<Transfer[]>(`/stores/${id}/transfers?days=30`)
+      .then((list) => setToReceive(list.filter((t) => t.status === 'in_transit' && String(t.to_store_id) === id).length)).catch(() => {})
+    getJSON<CountSchedule>(`/stores/${id}/count-schedule?days=1`)
+      .then((p) => setMissedToday(p.days[0]?.slots.filter((s) => s.status === 'missed').length ?? 0)).catch(() => {})
+    return getJSON<StoreEvents>(`/stores/${id}/events`).then(setEvents)
+  }
 
   useEffect(() => {
     if (activeStoreId) loadEvents(activeStoreId)
@@ -95,49 +121,60 @@ export default function App() {
   // Little counters next to the menu items
   const dupInvoices = events ? groupInvoices(events.deliveries).filter((i) => i.hasDuplicate).length : 0
   const shortItems = events ? latestCounts(events.counts).filter(isShort).length : 0
-  const counters: Record<Page, number> = { overview: dupInvoices + shortItems, invoices: dupInvoices, counts: shortItems, shelf: 0, catalog: 0 }
+  const counters: Record<Page, number> = { overview: dupInvoices + shortItems, invoices: dupInvoices, counts: shortItems, history: missedToday, waste: 0, transfers: toReceive, order: 0, orders: dueOrders, balances: 0, shelf: 0, catalog: 0 }
 
   const sideNav = (
     <SideNav
       header={<SideNavHeading heading="ShelfSignal" subheading="Inventory signals" icon={<span style={{ fontSize: 22 }}>📦</span>} />}
       footer={
-        <VStack gap={3} padding={2}>
+        <VStack gap={2} padding={2}>
           {user && (
-            <VStack gap={1}>
-              <Text weight="semibold">{user.name}</Text>
-              <Text type="supporting" color="secondary">{ROLE_LABEL[user.role]} · {user.store_name ?? 'All stores'}</Text>
-              <Text type="supporting" color="secondary">{user.email}</Text>
-              <Button label="Sign out" variant="ghost" size="sm" onClick={signOut} />
+            <div className="ss-user" title={user.email}>
+              <div className="ss-avatar">{user.name.split(' ').map((w) => w[0]).join('').slice(0, 2)}</div>
+              <VStack gap={0} style={{ flex: 1, minWidth: 0 }}>
+                <Text weight="semibold">{user.name}</Text>
+                <Text type="supporting" color="secondary">{ROLE_LABEL[user.role]} · {user.store_name ?? 'All stores'}</Text>
+              </VStack>
+            </div>
+          )}
+          <HStack gap={1}>
+            <Button label="🎨 Display" variant="ghost" size="sm" onClick={() => setShowDisplay((v) => !v)} />
+            <Button label="Sign out" variant="ghost" size="sm" onClick={signOut} />
+          </HStack>
+          {/* Look and feel: tucked away so the menu stays on screen */}
+          {showDisplay && (
+            <VStack gap={2}>
+              <Selector
+                label="Theme" size="sm"
+                options={Object.keys(themes).map((slug) => ({ value: slug, label: slug[0].toUpperCase() + slug.slice(1) }))}
+                value={themeSlug}
+                onChange={(v) => v && setThemeSlug(v as ThemeSlug)}
+              />
+              <Selector
+                label="Color mode" size="sm"
+                options={[{ value: 'light', label: '☀️ Light' }, { value: 'dark', label: '🌙 Dark' }, { value: 'system', label: '💻 Match my computer' }]}
+                value={mode}
+                onChange={(v) => v && setMode(v as typeof mode)}
+              />
             </VStack>
           )}
-          <Selector
-            label="Theme"
-            options={Object.keys(themes).map((slug) => ({ value: slug, label: slug[0].toUpperCase() + slug.slice(1) }))}
-            value={themeSlug}
-            onChange={(v) => v && setThemeSlug(v as ThemeSlug)}
-          />
-          <Selector
-            label="Color mode"
-            options={[{ value: 'light', label: '☀️ Light' }, { value: 'dark', label: '🌙 Dark' }, { value: 'system', label: '💻 Match my computer' }]}
-            value={mode}
-            onChange={(v) => v && setMode(v as typeof mode)}
-          />
         </VStack>
       }
     >
-      <SideNavSection title="Store">
-        {visiblePages.map((p) => (
-          <SideNavItem
-            key={p.id}
-            label={p.label}
-            icon={<span>{p.icon}</span>}
-            isSelected={page === p.id}
-            onClick={() => { setPage(p.id); setMessage(undefined) }}
-            size="lg"
-            endContent={counters[p.id] > 0 ? <Badge label={String(counters[p.id])} variant={p.id === 'invoices' ? 'error' : 'warning'} /> : undefined}
-          />
-        ))}
-      </SideNavSection>
+      {SECTIONS.map((section) => (
+        <SideNavSection key={section} title={section}>
+          {visiblePages.filter((p) => p.section === section).map((p) => (
+            <SideNavItem
+              key={p.id}
+              label={p.label}
+              icon={<span>{p.icon}</span>}
+              isSelected={page === p.id}
+              onClick={() => { setPage(p.id); setMessage(undefined) }}
+              endContent={counters[p.id] > 0 ? <Badge label={String(counters[p.id])} variant={p.id === 'invoices' || p.id === 'history' ? 'error' : p.id === 'transfers' || p.id === 'orders' ? 'blue' : 'warning'} /> : undefined}
+            />
+          ))}
+        </SideNavSection>
+      ))}
     </SideNav>
   )
 
@@ -155,7 +192,7 @@ export default function App() {
     <AppShell sideNav={sideNav} variant="wash">
       <VStack gap={6} padding={8} width="100%" maxWidth={1400} style={{ margin: '0 auto' }}>
         {/* Page header with the Region -> Market -> Store picker */}
-        <VStack gap={4}>
+        <div className="ss-hero"><VStack gap={4}>
           <HStack gap={3} vAlign="center" justify="between" wrap="wrap">
             <VStack gap={1}>
               <Heading level={1}>{current.title}</Heading>
@@ -180,24 +217,37 @@ export default function App() {
               options={stores.map((l) => ({ value: String(l.store_id), label: `${l.store} · ${l.city}` }))}
               onChange={(v) => { setStoreId(v ?? undefined); setMessage(undefined) }} />
           </HStack>}
-        </VStack>
+        </VStack></div>
 
         {loadError && <Banner status="error" title={loadError} />}
         {message && <Banner status="success" title={message} isDismissable onDismiss={() => setMessage(undefined)} />}
 
         {/* The catalog doesn't need a store; every other page does */}
         {page === 'catalog' ? (
-          <Catalog catalog={catalog} />
+          <Catalog catalog={catalog} canEdit={isAdmin}
+            onChanged={(item) => setCatalog((all) => all.map((c) => (c.item_id === item.item_id ? item : c)))} />
         ) : !picked || !events ? (
           <Banner status="info" title="Pick a region, market and store to begin." />
         ) : page === 'overview' ? (
           <Overview events={events} />
         ) : page === 'invoices' ? (
           <Invoices storeId={picked.store_id} events={events} catalog={catalog} onSaved={handleSaved} />
+        ) : page === 'history' ? (
+          <CountHistory storeId={picked.store_id} catalog={catalog} />
+        ) : page === 'waste' ? (
+          <Waste key={picked.store_id} storeId={picked.store_id} catalog={catalog} onSaved={handleSaved} />
+        ) : page === 'transfers' ? (
+          <Transfers key={picked.store_id} storeId={picked.store_id} catalog={catalog} onSaved={handleSaved} />
+        ) : page === 'order' ? (
+          <Ordering key={picked.store_id} storeId={picked.store_id} onSaved={handleSaved} />
+        ) : page === 'orders' ? (
+          <OrderHistory key={picked.store_id} storeId={picked.store_id} onSaved={handleSaved} />
+        ) : page === 'balances' ? (
+          <BalancesPage key={picked.store_id} storeId={picked.store_id} storeName={picked.store} />
         ) : page === 'shelf' ? (
           <ShelfOrder storeId={picked.store_id} catalog={catalog} />
         ) : (
-          <Counts storeId={picked.store_id} events={events} catalog={catalog} user={user!} onSaved={handleSaved} />
+          <Counts key={picked.store_id} storeId={picked.store_id} events={events} catalog={catalog} user={user!} onSaved={handleSaved} />
         )}
 
         <Text color="secondary">Shortages are flagged when a count is more than {THRESHOLD}% below expected.</Text>

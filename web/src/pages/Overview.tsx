@@ -1,22 +1,11 @@
 import { VStack } from '@astryxdesign/core/VStack'
 import { Heading } from '@astryxdesign/core/Heading'
-import { Text } from '@astryxdesign/core/Text'
-import { Card } from '@astryxdesign/core/Card'
+import { HStack } from '@astryxdesign/core/HStack'
+import { Stat } from './Stat'
 import { Banner } from '@astryxdesign/core/Banner'
 import type { StoreEvents } from '../api'
 import { duplicateLines, gap, gapPct, groupInvoices, isShort, latestCounts } from '../analysis'
 
-function Metric({ label, value, hint }: { label: string; value: number; hint: string }) {
-  return (
-    <Card padding={5} elevation="low" minHeight={140}>
-      <VStack gap={2}>
-        <Text type="large" color="secondary">{label}</Text>
-        <Heading level={1}>{value}</Heading>
-        <Text color="secondary">{hint}</Text>
-      </VStack>
-    </Card>
-  )
-}
 
 export function Overview({ events }: { events: StoreEvents }) {
   const invoices = groupInvoices(events.deliveries)
@@ -28,12 +17,12 @@ export function Overview({ events }: { events: StoreEvents }) {
 
   return (
     <VStack gap={6}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 20 }}>
-        <Metric label="Invoices" value={invoices.length} hint={`${events.deliveries.length} lines received`} />
-        <Metric label="Duplicate invoices" value={dupInvoices.length} hint={`${dupLineCount} line(s) logged twice`} />
-        <Metric label="Items short" value={short.length} hint={`of ${latest.length} items in the latest counts`} />
-        <Metric label="Units missing" value={unitsMissing} hint="across short items" />
-      </div>
+      <HStack gap={4} wrap="wrap">
+        <Stat label="Invoices" value={String(invoices.length)} note={`${events.deliveries.length} lines received`} variant="blue" />
+        <Stat label="Duplicate invoices" value={String(dupInvoices.length)} note={`${dupLineCount} line(s) logged twice`} variant={dupInvoices.length ? 'red' : 'green'} />
+        <Stat label="Items short" value={String(short.length)} note={`of ${latest.length} items in the latest counts`} variant={short.length ? 'yellow' : 'green'} />
+        <Stat label="Units missing" value={String(unitsMissing)} note="across short items" variant={unitsMissing ? 'yellow' : 'green'} />
+      </HStack>
 
       <VStack gap={3}>
         <Heading level={2}>Alerts</Heading>

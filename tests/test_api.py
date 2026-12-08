@@ -243,3 +243,211 @@ def test_google_sign_in_matches_a_set_up_user(client, monkeypatch):
 
     monkeypatch.setattr(auth, "verify_google_token", lambda credential: {"email": "stranger@example.com", "email_verified": True})
     assert client.post("/auth/google", json={"credential": "fake"}).status_code == 403
+
+
+# ---------- Item flags and count windows ----------
+
+def test_items_not_countable_are_rejected_on_a_count(client):
+    store = make_store(client)
+    add_cooler_with_items(client, ["Beef Patties", "Nitrile Gloves"])
+    gloves = next(i for i in client.get("/catalog").json() if i["name"] == "Nitrile Gloves")
+    assert gloves["countable"] and gloves["wastable"] and gloves["transferable"]  # everything is on by default
+
+    changed = client.patch(f"/items/{gloves['item_id']}/flags", json={"countable": False})
+    assert changed.json() == {"countable": False, "wastable": True, "transferable": True}
+
+    line = {"item": "Nitrile Gloves", "expected_qty": 2, "counted_qty": 2}
+    response = client.post("/count-forms", json={"store_id": store["id"], "counted_on": "2026-12-07", "lines": [line]})
+    assert response.status_code == 422
+    assert "Not countable: Nitrile Gloves" in response.json()["detail"]
+
+
+def test_only_admins_change_item_flags(client):
+    store = make_store(client)
+    add_cooler_with_items(client, ["Beef Patties"])
+    item_id = client.get("/catalog").json()[0]["item_id"]
+    add_user(client, "kevin@test.dev", "Kevin", "manager", store["id"])
+    sign_in(client, "kevin@test.dev")
+    assert client.patch(f"/items/{item_id}/flags", json={"wastable": False}).status_code == 403
+
+
+def test_count_windows_follow_the_store_clock():
+    from datetime import datetime, timezone
+    from app.shifts import shift_at
+    la = "America/Los_Angeles"  # UTC-8 in December
+    assert shift_at(datetime(2026, 12, 8, 15, 30, tzinfo=timezone.utc), la) == "morning"    # 7:30 AM
+    assert shift_at(datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc), la) == "afternoon"    # 5:00 PM
+    assert shift_at(datetime(2026, 12, 9, 4, 59, tzinfo=timezone.utc), la) == "night"       # 8:59 PM
+    assert shift_at(datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc), la) is None          # 9:00 AM: window closed
+    assert shift_at(datetime(2026, 12, 8, 15, 30, tzinfo=timezone.utc), "America/Chicago") is None  # 9:30 AM there
+
+
+def test_schedule_marks_done_missed_open_and_upcoming():
+    from datetime import datetime, timezone
+    from app.models import CountForm
+    from app.shifts import schedule
+    la = "America/Los_Angeles"
+    morning = CountForm(id=1, store_id=1, counted_on="2026-12-08", counted_by="Maria",
+                        created_at=datetime(2026, 12, 8, 15, 40, tzinfo=timezone.utc), shift="morning")
+    late = CountForm(id=2, store_id=1, counted_on="2026-12-08", counted_by="Luis",
+                     created_at=datetime(2026, 12, 8, 19, 0, tzinfo=timezone.utc), shift=None)  # 11 AM
+    now = datetime(2026, 12, 9, 0, 30, tzinfo=timezone.utc)  # 4:30 PM on Dec 8 in LA
+    result = schedule([morning, late], la, days=2, now=now)
+    today = result.days[0]
+    assert str(today.day) == "2026-12-08"
+    assert [s.status for s in today.slots] == ["done", "open", "upcoming"]
+    assert today.slots[0].counted_by == ["Maria"]
+    assert today.outside_ids == [2]
+    assert result.current_shift == "afternoon"
+    assert [s.status for s in result.days[1].slots] == ["missed", "missed", "missed"]  # nobody counted yesterday
+
+
+# ---------- Waste and transfers ----------
+
+def add_priced_items(client, items):
+    """Catalog items with a vendor price: (name, pack size, case cost, flags)."""
+    from app.models import Category, Item, Vendor, VendorItem
+    with Session(client.engine) as session:
+        category = Category(name="Test")
+        vendor = Vendor(name="Summit", vendor_type="broadline")
+        session.add(category); session.add(vendor); session.flush()
+        for i, (name, unit, cost, flags) in enumerate(items):
+            item = Item(sku=f"T-{i}", name=name, unit=unit, category_id=category.id, **flags)
+            session.add(item); session.flush()
+            session.add(VendorItem(vendor_id=vendor.id, item_id=item.id, case_cost=cost))
+        session.commit()
+
+
+def make_market_with_stores(client, count=2):
+    from app.models import Corporate, Market, Region, Store
+    with Session(client.engine) as session:
+        corp = Corporate(name="Co"); session.add(corp); session.flush()
+        region = Region(corporate_id=corp.id, name="West"); session.add(region); session.flush()
+        market = Market(region_id=region.id, name="LA"); session.add(market); session.flush()
+        stores = [Store(name=f"Store {i}", city="LA", market_id=market.id) for i in range(1, count + 1)]
+        session.add_all(stores); session.commit()
+        return [s.id for s in stores]
+
+
+def test_waste_is_valued_and_listed(client):
+    store = make_store(client)
+    add_priced_items(client, [("Buns", "case of 96", 28.80, {}), ("Cups", "case of 1000", 58.0, {"wastable": False})])
+    response = client.post("/waste", json={"store_id": store["id"], "wasted_on": "2026-12-08", "lines": [
+        {"item": "Buns", "qty": 2, "uom": "case", "reason": "Expired"},
+        {"item": "Buns", "qty": 24, "uom": "each", "reason": "Dropped or damaged", "note": "tray fell"},
+    ]})
+    assert response.status_code == 201
+    assert [w["value"] for w in response.json()] == [57.6, 7.2]  # 2 cases, and a quarter case
+    assert response.json()[0]["recorded_by"] == "Test Admin"
+
+    blocked = client.post("/waste", json={"store_id": store["id"], "wasted_on": "2026-12-08", "lines": [
+        {"item": "Cups", "qty": 1, "reason": "Expired"}]})
+    assert blocked.status_code == 422 and "Can't be recorded as waste: Cups" in blocked.json()["detail"]
+
+    bad_reason = client.post("/waste", json={"store_id": store["id"], "wasted_on": "2026-12-08", "lines": [
+        {"item": "Buns", "qty": 1, "reason": "Felt like it"}]})
+    assert bad_reason.status_code == 422
+
+
+def test_transfer_is_sent_then_received(client):
+    a, b = make_market_with_stores(client)
+    add_priced_items(client, [("Buns", "case of 96", 28.80, {}), ("Shrimp", "5 x 2 lb", 96.0, {"transferable": False})])
+    sent = client.post("/transfers", json={"from_store_id": a, "to_store_id": b, "lines": [{"item": "Buns", "qty": 3}]})
+    assert sent.status_code == 201
+    t = sent.json()
+    assert t["status"] == "in_transit" and t["value_sent"] == 86.4 and t["to_store"] == "Store 2"
+
+    # The receiving store finds only 2 cases on the truck
+    received = client.post(f"/transfers/{t['id']}/receive", json={"lines": [{"line_id": t["lines"][0]["id"], "qty_received": 2}]})
+    assert received.json()["status"] == "received"
+    assert received.json()["value_received"] == 57.6
+    assert client.post(f"/transfers/{t['id']}/receive", json={}).status_code == 409  # can't receive twice
+
+    both = client.get(f"/stores/{b}/transfers").json()
+    assert len(both) == 1 and both[0]["from_store"] == "Store 1"
+
+    blocked = client.post("/transfers", json={"from_store_id": a, "to_store_id": b, "lines": [{"item": "Shrimp", "qty": 1}]})
+    assert blocked.status_code == 422 and "Can't be transferred: Shrimp" in blocked.json()["detail"]
+
+
+def test_crew_cannot_send_from_or_receive_for_another_store(client):
+    a, b = make_market_with_stores(client)
+    add_priced_items(client, [("Buns", "case of 96", 28.80, {})])
+    add_user(client, "maria@test.dev", "Maria", "crew", a)
+    t = client.post("/transfers", json={"from_store_id": a, "to_store_id": b, "lines": [{"item": "Buns", "qty": 1}]}).json()
+    sign_in(client, "maria@test.dev")
+    assert client.post("/transfers", json={"from_store_id": b, "to_store_id": a, "lines": [{"item": "Buns", "qty": 1}]}).status_code == 403
+    assert client.post(f"/transfers/{t['id']}/receive", json={}).status_code == 403  # it's going to store b, not hers
+    assert client.post(f"/transfers/{t['id']}/cancel").json()["status"] == "cancelled"  # but she can cancel her store's own
+
+
+# ---------- Ordering ----------
+
+def test_order_guide_suggests_par_minus_on_hand(client):
+    store = make_store(client)
+    add_priced_items(client, [("Buns", "case of 96", 28.80, {})])
+    from datetime import date
+    today = str(date.today())
+    for qty in (8, 12):  # a typical delivery is 10 cases, so par is 15
+        client.post("/deliveries", json={"store_id": store["id"], "vendor": "Summit", "item": "Buns", "quantity": qty,
+                                         "delivered_on": today, "reference": f"INV-{qty}"})
+    client.post("/count-forms", json={"store_id": store["id"], "counted_on": today,
+                                       "lines": [{"item": "Buns", "uom": "each", "expected_qty": 0, "counted_qty": 384}]})  # 4 cases
+    line = client.get(f"/stores/{store['id']}/order-guide", params={"vendor": "Summit"}).json()[0]
+    assert (line["par"], line["on_hand"], line["on_order"], line["suggested"]) == (15, 4.0, 0, 11)
+
+
+def test_order_is_placed_then_received_as_an_invoice(client):
+    store = make_store(client)
+    add_priced_items(client, [("Buns", "case of 96", 28.80, {})])
+    from datetime import date, timedelta
+    tomorrow = str(date.today() + timedelta(days=1))
+    order = client.post("/orders", json={"store_id": store["id"], "vendor": "Summit", "delivery_date": tomorrow,
+                                         "lines": [{"item": "Buns", "qty": 5}]})
+    assert order.status_code == 201 and order.json()["total"] == 144.0
+    o = order.json()
+
+    # It shows as on order in the guide, so it isn't suggested twice
+    assert client.get(f"/stores/{store['id']}/order-guide", params={"vendor": "Summit"}).json()[0]["on_order"] == 5
+
+    got = client.post(f"/orders/{o['id']}/receive", json={"invoice": "INV-777", "lines": [{"line_id": o["lines"][0]["id"], "qty_received": 4}]})
+    assert got.json()["status"] == "received" and got.json()["total_received"] == 115.2
+    deliveries = client.get(f"/stores/{store['id']}/events").json()["deliveries"]
+    assert [(d["reference"], d["quantity"]) for d in deliveries] == [("INV-777", 4)]
+
+
+def test_order_rejects_items_the_vendor_does_not_sell(client):
+    store = make_store(client)
+    add_priced_items(client, [("Buns", "case of 96", 28.80, {})])
+    from datetime import date
+    response = client.post("/orders", json={"store_id": store["id"], "vendor": "Summit", "delivery_date": str(date.today()),
+                                            "lines": [{"item": "Caviar", "qty": 1}]})
+    assert response.status_code == 422 and "doesn't sell: Caviar" in response.json()["detail"]
+
+
+# ---------- Inventory balances ----------
+
+def test_balances_follow_the_usage_formula(client):
+    a, b = make_market_with_stores(client)
+    add_priced_items(client, [("Buns", "case of 96", 10.0, {})])
+
+    def count(day, cases):
+        client.post("/count-forms", json={"store_id": a, "counted_on": day,
+                                           "lines": [{"item": "Buns", "expected_qty": 0, "counted_qty": cases}]})
+    count("2026-12-01", 10)                       # ending Dec 1: 10 cases
+    client.post("/deliveries", json={"store_id": a, "vendor": "Summit", "item": "Buns", "quantity": 6,
+                                     "delivered_on": "2026-12-02", "reference": "INV-1"})  # bought 6
+    client.post("/waste", json={"store_id": a, "wasted_on": "2026-12-02", "lines": [{"item": "Buns", "qty": 48, "uom": "each", "reason": "Expired"}]})  # half a case
+    count("2026-12-02", 9)                        # ending Dec 2: 9 cases
+
+    data = client.get(f"/stores/{a}/balances", params={"start": "2026-12-02", "end": "2026-12-03"}).json()
+    day2, day3 = data["days"]
+    assert (day2["beginning"], day2["purchases"], day2["waste"], day2["ending"], day2["usage"]) == (100.0, 60.0, 5.0, 90.0, 70.0)
+    assert (day3["beginning"], day3["ending"], day3["usage"], day3["items_counted"]) == (90.0, 90.0, 0.0, 0)  # not counted: carried forward
+    buns = data["items"][0]
+    assert (buns["beginning_qty"], buns["purchases_qty"], buns["waste_qty"], buns["ending_qty"], buns["usage_qty"]) == (10.0, 6.0, 0.5, 9.0, 7.0)
+    assert data["totals"]["usage"] == 70.0
+
+    csv_text = client.get(f"/stores/{a}/balances.csv", params={"start": "2026-12-02", "end": "2026-12-03"}).text
+    assert csv_text.splitlines()[0].startswith("store,period_start,period_end,item")
+    assert "Buns" in csv_text.splitlines()[1]

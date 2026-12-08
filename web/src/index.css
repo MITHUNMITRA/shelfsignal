@@ -3,12 +3,95 @@ html {
   font-size: 125%;
 }
 
-/* ShelfSignal brand color: the Neutral theme's main buttons are black by default.
-   This swaps them to a friendly blue (lighter blue in dark mode). Other themes keep their own colors. */
+/* ShelfSignal look for the Neutral theme: a cool, premium palette instead of flat grey.
+   - blue brand accent (Neutral's main buttons are black by default)
+   - a soft blue-grey backdrop, white panels with crisp borders and soft shadows
+   - gentler colored fills, so color highlights rather than shouts
+   Unlayered rules win over the theme's own layer. Other themes keep their own look. */
 [data-astryx-theme="neutral"] {
-  --color-accent: light-dark(#1f6feb, #6d9cfe);
-  --color-text-accent: light-dark(#1f6feb, #6d9cfe);
-  --color-icon-accent: light-dark(#1f6feb, #6d9cfe);
-  --color-accent-muted: light-dark(#cfe0fb, #2a3f66);
+  --color-accent: light-dark(#1f5eff, #7aa2ff);
+  --color-text-accent: light-dark(#1f5eff, #7aa2ff);
+  --color-icon-accent: light-dark(#1f5eff, #7aa2ff);
+  --color-accent-muted: light-dark(#dbe6ff, #23345e);
   --color-on-accent: #ffffff;
+
+  --color-background-body: light-dark(#eef2f9, #0c1018);
+  --color-background-surface: light-dark(#ffffff, #141a26);
+  --color-background-card: light-dark(#ffffff, #171e2c);
+  --color-background-popover: light-dark(#ffffff, #171e2c);
+  --color-background-muted: light-dark(#f3f6fb, #1b2233);
+  --color-border: light-dark(#e2e8f2, #263046);
+
+  --color-background-yellow: light-dark(#fff3cf, #3f3418);
+  --color-background-red: light-dark(#ffe2de, #4e2624);
+  --color-background-green: light-dark(#dcf3df, #1f3b26);
+  --color-background-blue: light-dark(#dde8ff, #1f3357);
+  --color-background-gray: light-dark(#eceff5, #2a3142);
+  --color-warning-muted: light-dark(#fff3d1, #3f3418);
+  --color-error-muted: light-dark(#ffe3df, #4e2624);
+  --color-success-muted: light-dark(#ddf3e1, #1f3b26);
+  --color-info-muted: light-dark(#e0eaff, #1f3357);
+
+  --shadow-low: 0 1px 2px light-dark(rgb(16 24 40 / 5%), rgb(0 0 0 / 40%)), 0 6px 18px light-dark(rgb(31 60 140 / 7%), rgb(0 0 0 / 35%));
+  --shadow-med: 0 2px 4px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 45%)), 0 10px 28px light-dark(rgb(31 60 140 / 10%), rgb(0 0 0 / 45%));
 }
+
+/* The page header: a light band with a brand stripe */
+.ss-hero {
+  border-radius: 18px;
+  padding: 22px 26px;
+  background:
+    radial-gradient(1200px 200px at 0% 0%, light-dark(rgb(31 94 255 / 10%), rgb(122 162 255 / 12%)), transparent 70%),
+    linear-gradient(120deg, light-dark(#ffffff, #151c2a), light-dark(#f6f9ff, #121826));
+  border: 1px solid light-dark(#dfe6f3, #263046);
+  border-left: 5px solid light-dark(#1f5eff, #7aa2ff);
+  box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 40%)), 0 8px 24px light-dark(rgb(31 60 140 / 8%), rgb(0 0 0 / 35%));
+}
+
+/* Headline number cards: white, with a colored stripe along the top */
+.ss-stat {
+  position: relative;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: 16px;
+  padding: 18px 20px 16px;
+  background: light-dark(#ffffff, #171e2c);
+  border: 1px solid light-dark(#e2e8f2, #263046);
+  box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 40%)), 0 6px 18px light-dark(rgb(31 60 140 / 6%), rgb(0 0 0 / 30%));
+  overflow: hidden;
+}
+.ss-stat::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+  background: var(--ss-stat-color);
+}
+.ss-stat-value { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; color: var(--ss-stat-ink); }
+.ss-stat[data-tone='default'] { --ss-stat-color: light-dark(#9aa8c2, #56627d); --ss-stat-ink: inherit; }
+.ss-stat[data-tone='blue']    { --ss-stat-color: linear-gradient(90deg, #1f5eff, #6c8dff); --ss-stat-ink: light-dark(#1f4fd6, #8fb0ff); }
+.ss-stat[data-tone='green']   { --ss-stat-color: linear-gradient(90deg, #17a34a, #4cc77a); --ss-stat-ink: light-dark(#13803c, #6ad694); }
+.ss-stat[data-tone='yellow']  { --ss-stat-color: linear-gradient(90deg, #e59a0b, #f5c04a); --ss-stat-ink: light-dark(#a15c00, #f3c058); }
+.ss-stat[data-tone='red']     { --ss-stat-color: linear-gradient(90deg, #dc3b33, #f2766b); --ss-stat-ink: light-dark(#c02a22, #ff8f86); }
+
+/* A white panel for a section of a page (forms, lists) */
+.ss-panel {
+  border-radius: 18px;
+  padding: 22px 24px;
+  background: light-dark(#ffffff, #151c29);
+  border: 1px solid light-dark(#e2e8f2, #263046);
+  box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 40%)), 0 6px 18px light-dark(rgb(31 60 140 / 6%), rgb(0 0 0 / 30%));
+}
+.ss-panel-table { padding: 6px 10px; overflow-x: auto; }
+
+/* Beginning + Purchases + In − Out − Ending = Usage, as one row of cards */
+.ss-formula { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr) auto) minmax(0, 1.15fr); gap: 8px; align-items: stretch; }
+.ss-formula .ss-stat { padding: 16px 14px 14px; }
+.ss-formula .ss-stat-value { font-size: 24px; }
+@media (max-width: 1100px) { .ss-formula { grid-template-columns: repeat(3, minmax(0, 1fr) auto); } }
+
+/* Signed-in person at the bottom of the menu */
+.ss-user { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px;
+  background: light-dark(#ffffff, #171e2c); border: 1px solid light-dark(#e2e8f2, #263046); }
+.ss-avatar { width: 34px; height: 34px; flex-shrink: 0; border-radius: 50%; display: grid; place-items: center;
+  font-weight: 700; font-size: 14px; color: #fff; background: linear-gradient(135deg, #1f5eff, #7a5cff); }

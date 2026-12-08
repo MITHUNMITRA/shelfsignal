@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 from sqlmodel import Session, SQLModel, create_engine
 
 load_dotenv()
-engine = create_engine(os.environ["DATABASE_URL"], echo=True)
+engine = create_engine(os.environ["DATABASE_URL"], echo=False)
 
 
 def create_tables():

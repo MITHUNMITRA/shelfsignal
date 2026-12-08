@@ -10,12 +10,16 @@ Run it from the project folder:
 import random
 from datetime import date, datetime, time, timedelta, timezone
 
+from zoneinfo import ZoneInfo
+
 from sqlmodel import Session, SQLModel
 
 from app.db import engine
+from app.costs import each_per_case
+from app.shifts import SHIFTS
 from app.models import (
     Category, CountForm, CountLineArea, Corporate, Delivery, Item, ItemArea, Market, Region,
-    StockCount, StorageArea, Store, User, Vendor, VendorItem,
+    PurchaseOrder, PurchaseOrderLine, StockCount, StorageArea, Store, Transfer, TransferLine, User, Vendor, VendorItem, WasteEntry,
 )
 
 # Demo people, one per role, so you can sign in as each and see what they can do
@@ -37,6 +41,19 @@ STORAGE_AREAS = [
     ("Freezer", ["Frozen"]),
     ("Dry Storage", ["Bread & Bakery", "Cooking Oils", "Dry Goods", "Sauces & Condiments", "Beverages", "Paper & Packaging"]),
 ]
+
+# What each item may be used for. Everything is countable, wastable and transferable unless listed here.
+NOT_COUNTABLE = {"Kosher Salt", "Black Pepper Ground", "Pan Release Spray", "Nitrile Gloves", "Napkins", "Straws Wrapped"}  # cheap supplies, expensed when bought
+NOT_WASTABLE_CATEGORIES = {"Paper & Packaging"}  # packaging isn't food waste
+NOT_TRANSFERABLE = {"Vanilla Soft Serve Mix", "Ice Cream Vanilla"}  # cold chain: must not leave the store
+NOT_TRANSFERABLE_CATEGORIES = {"Seafood"}
+
+# Each market's local time zone, so count windows follow the store's own clock
+MARKET_TIME_ZONES = {
+    "Los Angeles": "America/Los_Angeles", "Seattle": "America/Los_Angeles", "Phoenix": "America/Phoenix",
+    "Dallas": "America/Chicago", "Chicago": "America/Chicago",
+}
+HISTORY_DAYS = 14  # days of count history to create
 
 random.seed(42)  # same "random" data every time you run it
 engine.echo = False  # keep the terminal quiet
@@ -176,6 +193,39 @@ VENDORS = [
 ]
 
 
+# item name -> (category, pack size, case cost)
+ITEM_INFO = {name: (category, unit, cost) for category, rows in CATALOG.items() for name, unit, cost in rows}
+
+WASTE_REASON_WEIGHTS = [("Expired", 4), ("Spoiled", 3), ("Dropped or damaged", 2),
+                        ("Prep or cooking error", 3), ("Returned by guest", 1), ("Other", 1)]
+
+
+def wastable(name):
+    return ITEM_INFO[name][0] not in NOT_WASTABLE_CATEGORIES
+
+
+def transferable(name):
+    return name not in NOT_TRANSFERABLE and ITEM_INFO[name][0] not in NOT_TRANSFERABLE_CATEGORIES
+
+
+# item name -> the storage locations it is kept in, in walk order
+AREAS_OF = {
+    name: [area for area, categories in STORAGE_AREAS if category in categories]
+    for category, rows in CATALOG.items() for name, _unit, _cost in rows
+}
+
+
+PRICE = {}  # (vendor, item) -> case price, filled in when the catalog is loaded
+# Stock moving in (+) and out (-) of each store, in cases: MOVES[store_id][item][day].
+# The counts are simulated from these, so beginning + purchases + transfers - waste - usage = ending.
+MOVES = {}
+
+
+def move(store_id, item, day, cases):
+    by_item = MOVES.setdefault(store_id, {}).setdefault(item, {})
+    by_item[day] = by_item.get(day, 0) + cases
+
+
 def reset_tables():
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
@@ -197,7 +247,8 @@ def seed_hierarchy(session):
             session.add(market)
             session.flush()
             for city in cities:
-                store = Store(name=f"Store {store_number}", city=city, market_id=market.id)
+                store = Store(name=f"Store {store_number}", city=city, market_id=market.id,
+                              time_zone=MARKET_TIME_ZONES[market_name])
                 session.add(store)
                 stores.append(store)
                 store_number += 1
@@ -216,7 +267,12 @@ def seed_catalog(session):
         session.flush()
         items_by_category[category_name] = []
         for name, unit, cost in rows:
-            item = Item(sku=f"SKU-{sku}", name=name, unit=unit, category_id=category.id)
+            item = Item(
+                sku=f"SKU-{sku}", name=name, unit=unit, category_id=category.id,
+                countable=name not in NOT_COUNTABLE,
+                wastable=category_name not in NOT_WASTABLE_CATEGORIES,
+                transferable=name not in NOT_TRANSFERABLE and category_name not in NOT_TRANSFERABLE_CATEGORIES,
+            )
             base_cost[name] = cost
             session.add(item)
             items_by_category[category_name].append(item)
@@ -244,13 +300,13 @@ def seed_catalog(session):
             items = items_by_category[only_category]
             markup = 0.92  # specialists are a bit cheaper
         for item in items:
-            session.add(VendorItem(vendor_id=vendor.id, item_id=item.id,
-                                   case_cost=round(base_cost[item.name] * markup, 2)))
+            PRICE[(vendor_name, item.name)] = round(base_cost[item.name] * markup, 2)
+            session.add(VendorItem(vendor_id=vendor.id, item_id=item.id, case_cost=PRICE[(vendor_name, item.name)]))
         supplies[vendor_name] = items
     return supplies
 
 
-def seed_activity(session, stores, supplies):
+def seed_activity(session, stores, supplies, stock):
     """Two weeks of invoices and one stock count per store, with a few problems
     mixed in so the app has something to flag.
 
@@ -259,10 +315,6 @@ def seed_activity(session, stores, supplies):
     """
     today = date.today()
     invoice = 5001
-    areas_of = {}  # item name -> the storage locations it is kept in, in walk order
-    for category, rows in CATALOG.items():
-        for name, _unit, _cost in rows:
-            areas_of[name] = [area for area, categories in STORAGE_AREAS if category in categories]
     vendor_names = list(supplies)
     vendor_weights = [3, 1, 1]  # the broadline vendor delivers most often
 
@@ -274,8 +326,20 @@ def seed_activity(session, stores, supplies):
             vendor_name = random.choices(vendor_names, weights=vendor_weights)[0]
             items = random.sample(supplies[vendor_name], random.randint(3, min(8, len(supplies[vendor_name]))))
             delivered_on = today - timedelta(days=random.randint(1, 14))
+            # Every invoice starts as an order placed the day before; now and then the truck comes up short
+            order = PurchaseOrder(
+                store_id=store.id, vendor=vendor_name, status="received", delivery_date=delivered_on,
+                ordered_by="Kevin W.", ordered_at=datetime.combine(delivered_on - timedelta(days=1), time(18), tzinfo=timezone.utc),
+                received_by="Maria G.", received_at=datetime.combine(delivered_on, time(16), tzinfo=timezone.utc),
+                invoice=f"INV-{invoice}",
+            )
+            session.add(order)
+            session.flush()
             for item in items:
                 qty = random.randint(2, 20)
+                ordered = qty + 1 if random.random() < 0.1 else qty
+                session.add(PurchaseOrderLine(order_id=order.id, item=item.name, qty=ordered, qty_received=qty,
+                                              case_cost=PRICE[(vendor_name, item.name)]))
                 line = Delivery(
                     store_id=store.id, vendor=vendor_name, item=item.name, quantity=qty,
                     delivered_on=delivered_on, reference=f"INV-{invoice}",
@@ -283,7 +347,16 @@ def seed_activity(session, stores, supplies):
                 session.add(line)
                 store_lines.append(line)
                 delivered[item.name] = delivered.get(item.name, 0) + qty
+                move(store.id, item.name, delivered_on, qty)
             invoice += 1
+
+        # One order placed today, coming tomorrow
+        vendor_name = "Summit Foodservice"
+        order = PurchaseOrder(store_id=store.id, vendor=vendor_name, delivery_date=today + timedelta(days=1), ordered_by="Kevin W.")
+        session.add(order)
+        session.flush()
+        for name in random.sample(list(delivered), min(4, len(delivered))):
+            session.add(PurchaseOrderLine(order_id=order.id, item=name, qty=random.randint(2, 8), case_cost=PRICE[(vendor_name, name)]))
 
         # About 1 store in 4 gets a duplicate line (the same invoice line entered twice)
         if random.random() < 0.25:
@@ -293,45 +366,153 @@ def seed_activity(session, stores, supplies):
                 delivered_on=line.delivered_on, reference=line.reference,
             ))
 
-        # Two count forms per store: a small spot check last week, and a full count today
-        counters = ["Maria G.", "James T.", "Priya S.", "Luis R.", "Ana P.", "Kevin W."]
-        spot_items = random.sample(list(delivered), min(6, len(delivered)))
-        full_items = list(delivered) + [
-            i.name for i in random.sample(supplies["Summit Foodservice"], 4) if i.name not in delivered
-        ]
-        for when, items in [(today - timedelta(days=7), spot_items), (today, full_items)]:
-            # Submitted in the morning, after 15 to 45 minutes of counting
-            submitted = datetime.combine(when, time(14, random.randint(0, 59)), tzinfo=timezone.utc)  # about 6-7 AM Pacific
+        stock[store.id] = delivered
+
+
+def seed_waste(session, store, delivered):
+    """A few items thrown away most days, mostly loose units from an open case."""
+    can_waste = [n for n in delivered if wastable(n)]
+    reasons, weights = zip(*WASTE_REASON_WEIGHTS)
+    today = date.today()
+    for back in range(HISTORY_DAYS):
+        day = today - timedelta(days=back)
+        for _ in range(random.randint(0, 3)):
+            name = random.choice(can_waste)
+            _cat, unit, cost = ITEM_INFO[name]
+            per_case = each_per_case(unit)
+            if per_case > 1 and random.random() < 0.8:
+                qty, uom, value = random.randint(1, max(1, per_case // 4)), "each", cost / per_case
+            else:
+                qty, uom, value = 1, "case", cost
+            move(store.id, name, day, -(qty / per_case if uom == "each" else qty))
+            session.add(WasteEntry(
+                store_id=store.id, wasted_on=day, item=name, qty=qty, uom=uom,
+                reason=random.choices(reasons, weights=weights)[0], value=round(qty * value, 2),
+                recorded_by=random.choice(["Maria G.", "James T.", "Ana P.", "Kevin W."]),
+                recorded_at=datetime.combine(day, time(random.randint(15, 23), random.randint(0, 59)), tzinfo=timezone.utc),
+            ))
+
+
+def seed_transfers(session, stores, stock):
+    """Stores lend each other stock within a market: most transfers arrived, a few are still on
+    the road, one or two were cancelled, and now and then less arrived than was sent."""
+    by_market = {}
+    for s in stores:
+        by_market.setdefault(s.market_id, []).append(s)
+    now = datetime.now(timezone.utc)
+    for store in stores:
+        partners = [s for s in by_market[store.market_id] if s.id != store.id]
+        items = [n for n in stock[store.id] if transferable(n)]
+        for _ in range(2):
+            to = random.choice(partners)
+            sent_at = now - timedelta(days=random.randint(0, HISTORY_DAYS - 1), hours=random.randint(0, 12))
+            age = now - sent_at
+            status = "in_transit" if age < timedelta(days=1) else random.choices(["received", "cancelled"], weights=[12, 1])[0]
+            t = Transfer(from_store_id=store.id, to_store_id=to.id, status=status, sent_by="Kevin W.", sent_at=sent_at,
+                         received_by="Priya S." if status == "received" else None,
+                         received_at=sent_at + timedelta(hours=random.randint(1, 5)) if status == "received" else None)
+            session.add(t)
+            session.flush()
+            for name in random.sample(items, min(random.randint(1, 4), len(items))):
+                qty = random.randint(1, 4)
+                short = status == "received" and random.random() < 0.15
+                if status != "cancelled":
+                    move(store.id, name, sent_at.astimezone(ZoneInfo(store.time_zone)).date(), -qty)
+                if status == "received":
+                    move(to.id, name, t.received_at.astimezone(ZoneInfo(to.time_zone)).date(), qty - 1 if short else qty)
+                session.add(TransferLine(
+                    transfer_id=t.id, item=name, uom="case", qty_sent=qty, unit_value=ITEM_INFO[name][2],
+                    qty_received=(qty - 1 if short else qty) if status == "received" else None,
+                ))
+
+
+def seed_counts(session, store, delivered, supplies):
+    """Two weeks of counts in the three daily windows (7-9 AM, 4-6 PM, 8-10 PM, store time).
+    The night count is a full count; morning and afternoon are quick checks of a few items.
+    A few windows are missed, and a few counts are done late (outside the window)."""
+    counters = ["Maria G.", "James T.", "Priya S.", "Luis R.", "Ana P.", "Kevin W."]
+    countable = [name for name in delivered if name not in NOT_COUNTABLE]
+    extras = [i.name for i in random.sample(supplies["Summit Foodservice"], 6)
+              if i.name not in delivered and i.name not in NOT_COUNTABLE][:4]
+    full_items = countable + extras
+    zone = ZoneInfo(store.time_zone)
+    now = datetime.now(zone)
+    newest_full = None  # the latest full count gets a breakdown by storage location
+
+    # Simulate the stock of every item, day by day: deliveries, transfers and waste from MOVES,
+    # plus what the kitchen uses. Now and then a few cases go missing (shrink): the night count catches it.
+    moves = MOVES.get(store.id, {})
+    first = now.date() - timedelta(days=HISTORY_DAYS + 1)  # the opening day: its night count starts the balances
+    stock_at = {}  # item -> {day: cases on the shelf at the end of that day}
+    shrink = {}    # day -> {item: cases that went missing}
+    for item_name in full_items:
+        total_in = sum(q for q in moves.get(item_name, {}).values() if q > 0)
+        rate = max(0.3, total_in / HISTORY_DAYS * random.uniform(0.75, 1.0))  # cases used per day
+        level = random.uniform(4, 8) * rate + random.uniform(2, 6)
+        stock_at[item_name] = {first: level}
+        for back in range(HISTORY_DAYS, -1, -1):
+            day = now.date() - timedelta(days=back)
+            level += moves.get(item_name, {}).get(day, 0)
+            level = max(0.0, level - rate * random.uniform(0.6, 1.4))
+            if level > 3 and random.random() < 0.04:
+                lost = random.randint(1, 3)
+                shrink.setdefault(day, {})[item_name] = lost
+                level -= lost
+                stock_at[item_name][day] = level + lost  # what the books expect; the count finds less
+            else:
+                stock_at[item_name][day] = level
+
+    for back in range(HISTORY_DAYS + 1, -1, -1):  # from the opening day (its night count is the first balance)
+        day = now.date() - timedelta(days=back)
+        for key, _label, opens, closes in SHIFTS:
+            roll = random.random()
+            if roll < 0.07:
+                continue  # missed: nobody counted in this window
+            late = roll < 0.11  # counted, but after the window closed
+            window_start = datetime.combine(day, opens, tzinfo=zone)
+            minutes = (datetime.combine(day, closes) - datetime.combine(day, opens)).seconds // 60
+            submitted = window_start + timedelta(minutes=random.randint(minutes + 10, minutes + 50) if late else random.randint(20, minutes - 5))
+            if submitted > now:
+                continue  # this window hasn't happened yet
+            items = full_items if key == "night" else random.sample(countable, min(8, len(countable)))
             form = CountForm(
-                store_id=store.id, counted_on=when, counted_by=random.choice(counters),
-                started_at=submitted - timedelta(minutes=random.randint(15, 45)), created_at=submitted,
+                store_id=store.id, counted_on=day, counted_by=random.choice(counters),
+                started_at=(submitted - timedelta(minutes=random.randint(10, 40 if key == "night" else 15))).astimezone(timezone.utc),
+                created_at=submitted.astimezone(timezone.utc),
+                shift=None if late else key,
             )
             session.add(form)
             session.flush()
+            lines = []
             for item_name in items:
-                expected = delivered.get(item_name) or random.randint(5, 40)
+                # Night counts see the stock at the end of the day; earlier counts see last night's stock
+                seen = stock_at[item_name]
+                expected = round(seen[day] if key == "night" else seen.get(day - timedelta(days=1), seen[day]))
+                counted = expected
                 roll = random.random()
-                if roll < 0.15:  # clearly short
-                    counted = max(0, expected - random.randint(2, max(2, expected // 3)))
-                elif roll < 0.25:  # off by one: usually counting noise
-                    counted = expected - 1
-                elif roll < 0.30:  # a little extra on the shelf
-                    counted = expected + random.randint(1, 3)
-                else:
-                    counted = expected
+                if key == "night" and item_name in shrink.get(day, {}):
+                    counted = max(0, expected - shrink[day][item_name])  # stock went missing today
+                elif roll < 0.05 and key != "night":
+                    counted = max(0, expected - 1)  # counting noise on a quick check
                 line = StockCount(
                     store_id=store.id, item=item_name, counted_qty=counted, expected_qty=expected,
-                    counted_on=when, uom="case", count_form_id=form.id,
+                    counted_on=day, uom="case", count_form_id=form.id,
                 )
                 session.add(line)
-                session.flush()
-                # Split the count across the places this item is kept
-                places = areas_of[item_name]
-                left = counted
-                for i, place in enumerate(places):
-                    qty = left if i == len(places) - 1 else random.randint(0, left)
-                    session.add(CountLineArea(count_line_id=line.id, area=place, counted_qty=qty))
-                    left -= qty
+                lines.append(line)
+            if key == "night":
+                newest_full = lines
+
+    # Split the latest full count across the places each item is kept
+    if newest_full:
+        session.flush()
+        for line in newest_full:
+            places = AREAS_OF[line.item]
+            left = line.counted_qty
+            for i, place in enumerate(places):
+                qty = left if i == len(places) - 1 else random.randint(0, left)
+                session.add(CountLineArea(count_line_id=line.id, area=place, counted_qty=qty))
+                left -= qty
 
 
 def seed_users(session, stores):
@@ -351,7 +532,13 @@ def main():
     with Session(engine) as session:
         stores = seed_hierarchy(session)
         supplies = seed_catalog(session)
-        seed_activity(session, stores, supplies)
+        stock = {}  # store id -> items delivered there
+        seed_activity(session, stores, supplies, stock)
+        for store in stores:
+            seed_waste(session, store, stock[store.id])
+        seed_transfers(session, stores, stock)
+        for store in stores:  # counts last: they're simulated from everything that moved
+            seed_counts(session, store, stock[store.id], supplies)
         seed_users(session, stores)
         session.commit()
 

@@ -5,12 +5,30 @@ import { Text } from '@astryxdesign/core/Text'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Selector } from '@astryxdesign/core/Selector'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { Table, useTablePagination, useTableSortable, useTableSortableState } from '@astryxdesign/core/Table'
-import type { CatalogItem } from '../api'
+import { Table, proportional, useTablePagination, useTableSortable, useTableSortableState } from '@astryxdesign/core/Table'
+import { Switch } from '@astryxdesign/core/Switch'
+import { Banner } from '@astryxdesign/core/Banner'
+import { patchJSON, type CatalogItem, type ItemFlag } from '../api'
+import { Panel } from './Stat'
+
+const FLAGS: { key: ItemFlag; label: string; meaning: string }[] = [
+  { key: 'countable', label: 'Countable', meaning: 'on stock counts' },
+  { key: 'wastable', label: 'Wastable', meaning: 'can be recorded as waste' },
+  { key: 'transferable', label: 'Transferable', meaning: 'can be sent to another store' },
+]
+const USE_FILTERS = ['Any use', ...FLAGS.flatMap((f) => [f.label, `Not ${f.label.toLowerCase()}`])]
 
 const PAGE_SIZE = 15
 
-export function Catalog({ catalog }: { catalog: CatalogItem[] }) {
+type Props = {
+  catalog: CatalogItem[]
+  canEdit: boolean // corporate admins can switch an item's flags on and off
+  onChanged: (item: CatalogItem) => void
+}
+
+export function Catalog({ catalog, canEdit, onChanged }: Props) {
+  const [use, setUse] = useState('Any use')
+  const [error, setError] = useState<string>()
   const [category, setCategory] = useState('All categories')
   const [vendor, setVendor] = useState('All vendors')
   const [search, setSearch] = useState('')
@@ -23,8 +41,19 @@ export function Catalog({ catalog }: { catalog: CatalogItem[] }) {
     (i) =>
       (category === 'All categories' || i.category === category) &&
       (vendor === 'All vendors' || i.vendors.includes(vendor)) &&
-      (i.name + ' ' + i.sku).toLowerCase().includes(search.toLowerCase()),
+      (i.name + ' ' + i.sku).toLowerCase().includes(search.toLowerCase()) &&
+      FLAGS.every((f) => use === 'Any use' || (use === f.label ? i[f.key] : use === `Not ${f.label.toLowerCase()}` ? !i[f.key] : true)),
   )
+
+  async function toggle(item: CatalogItem, flag: ItemFlag, on: boolean) {
+    setError(undefined)
+    try {
+      const flags = await patchJSON<Record<ItemFlag, boolean>>(`/items/${item.item_id}/flags`, { [flag]: on })
+      onChanged({ ...item, ...flags })
+    } catch (e) {
+      setError(String(e))
+    }
+  }
 
   // Sort first, then cut out the current page
   const { sortedData, sortConfig } = useTableSortableState<CatalogItem>({
@@ -44,40 +73,55 @@ export function Catalog({ catalog }: { catalog: CatalogItem[] }) {
         <TextInput label="Search" isLabelHidden value={search} onChange={(v) => filter(() => setSearch(v))} placeholder="Search name or SKU" size="lg" />
         <Selector label="Category" isLabelHidden options={categories} value={category} onChange={(v) => filter(() => setCategory(v ?? 'All categories'))} size="lg" width={260} />
         <Selector label="Vendor" isLabelHidden options={vendors} value={vendor} onChange={(v) => filter(() => setVendor(v ?? 'All vendors'))} size="lg" width={260} />
+        <Selector label="Use" isLabelHidden options={USE_FILTERS} value={use} onChange={(v) => filter(() => setUse(v ?? 'Any use'))} size="lg" width={220} />
         <Text color="secondary">{filtered.length} of {catalog.length} items</Text>
       </HStack>
 
-      <Table
-        data={pageRows}
-        idKey="item_id"
-        hasHover
-        density="spacious"
-        plugins={{ sort: sortPlugin, pagination: pagePlugin }}
-        columns={[
-          { key: 'sku', header: 'SKU', sortable: true },
-          { key: 'name', header: 'Item', sortable: true },
-          { key: 'category', header: 'Category', sortable: true },
-          { key: 'unit', header: 'Pack size', sortable: true },
-          {
-            key: 'locations',
-            header: 'Stored in',
-            renderCell: (i) => (
-              <HStack gap={1} wrap="wrap">
-                {i.locations.map((l) => <Badge key={l} label={`📍 ${l}`} variant="neutral" />)}
-              </HStack>
-            ),
-          },
-          {
-            key: 'vendors',
-            header: 'Sold by',
-            renderCell: (i) => (
-              <HStack gap={1} wrap="wrap">
-                {i.vendors.map((v) => <Badge key={v} label={v} variant={v.startsWith('Summit') ? 'neutral' : 'blue'} />)}
-              </HStack>
-            ),
-          },
-        ]}
-      />
+      <Text color="secondary">
+        Countable items show up on stock counts, wastable items can be recorded as waste, and transferable items can be sent to another store.
+        {canEdit ? ' Flip a switch to change an item.' : ' Only a corporate admin can change these.'}
+      </Text>
+      {error && <Banner status="error" title={error} />}
+
+      <Panel>
+        <Table
+          data={pageRows}
+          idKey="item_id"
+          hasHover
+          density="spacious"
+          plugins={{ sort: sortPlugin, pagination: pagePlugin }}
+          columns={[
+            {
+              key: 'name', header: 'Item', sortable: true, width: proportional(1.6),
+              renderCell: (i) => (
+                <VStack gap={0}>
+                  <Text weight="semibold">{i.name}</Text>
+                  <Text type="supporting" color="secondary">{i.sku} · {i.unit}</Text>
+                </VStack>
+              ),
+            },
+            { key: 'category', header: 'Category', sortable: true, width: proportional(1) },
+            {
+              key: 'locations', header: 'Stored in', width: proportional(1.1),
+              renderCell: (i) => <Text type="supporting">{i.locations.join(', ')}</Text>,
+            },
+            ...FLAGS.map((f) => ({
+              key: f.key,
+              header: f.label,
+              width: proportional(1),
+              renderCell: (i: CatalogItem) => canEdit ? (
+                <Switch label={`${i.name}: ${f.label}`} isLabelHidden value={i[f.key]} onChange={(on) => toggle(i, f.key, on)} />
+              ) : (
+                <Badge label={i[f.key] ? 'Yes' : 'No'} variant={i[f.key] ? 'green' : 'neutral'} />
+              ),
+            })),
+            {
+              key: 'vendors', header: 'Sold by', width: proportional(1.1),
+              renderCell: (i) => <Text type="supporting">{i.vendors.join(', ')}</Text>,
+            },
+          ]}
+        />
+      </Panel>
     </VStack>
   )
 }

@@ -18,7 +18,8 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
-import { getJSON, postJSON, today, type CatalogItem, type ShelfOrder, type StoreEvents, type User } from '../api'
+import { getJSON, postJSON, today, type CatalogItem, type ShelfOrder, type ShiftKey, type StoreEvents, type User } from '../api'
+import { shiftLabel } from '../shifts'
 import { countStatus, levelColor, varianceLevel } from '../analysis'
 import { Status } from '../status'
 import { clearDraft, clock, draftKey, isEntered, loadDraft, makeRow, measure, type Entry, type SheetRow } from './countMath'
@@ -28,6 +29,7 @@ type Props = {
   user: User // who is counting: taken from the sign-in, nothing to type
   events: StoreEvents
   catalog: CatalogItem[]
+  currentShift?: ShiftKey | null // the count window open right now at this store (null = none open)
   onClose: () => void
   onSaved: (message: string) => void
 }
@@ -83,13 +85,16 @@ const stickyTop: React.CSSProperties = {
   position: 'sticky', top: 0, zIndex: 2, paddingBottom: 8, background: 'var(--color-background-body)',
 }
 
-export function CountWalk({ storeId, user, events, catalog, onClose, onSaved }: Props) {
+export function CountWalk({ storeId, user, events, catalog, currentShift, onClose, onSaved }: Props) {
   // Every item delivered to this store, with what the system expects
   const [rows, setRows] = useState<SheetRow[]>(() => {
     const delivered: Record<string, number> = {}
     for (const d of events.deliveries) delivered[d.item] = (delivered[d.item] ?? 0) + d.quantity
     const draft = loadDraft(storeId)
+    // Only items flagged "countable" in the catalog go on the count sheet
+    const notCountable = new Set(catalog.filter((c) => !c.countable).map((c) => c.name))
     return Object.entries(delivered)
+      .filter(([item]) => !notCountable.has(item))
       .map(([item, qty]) => ({ ...makeRow(catalog, item, qty), entries: draft?.entries[item] ?? {} }))
       .sort((a, b) => a.item.localeCompare(b.item))
   })
@@ -270,11 +275,17 @@ export function CountWalk({ storeId, user, events, catalog, onClose, onSaved }: 
       subtitle="Go shelf by shelf. Type full cases, and loose units from an open case. Enter moves down. Type 0 if there is none; leave a box empty if not counted yet. Your count is kept if you leave this page."
       onBack={onClose}>
       <VStack gap={4}>
+        {currentShift === null && (
+          <Banner status="warning" title="No count window is open right now (7–9 AM, 4–6 PM, 8–10 PM). You can still count, but it won't cover a shift." />
+        )}
         <HStack gap={6} vAlign="end" wrap="wrap">
           <VStack gap={0.5}>
             <Text weight="semibold">👤 {countedBy}</Text>
             <Text color="secondary">Started at {clock(startedAt)}</Text>
           </VStack>
+          {currentShift !== undefined && (
+            <Badge label={currentShift ? `🕒 Counting for: ${shiftLabel(currentShift)}` : '🕒 Outside count window'} variant={currentShift ? 'blue' : 'yellow'} />
+          )}
           <VStack gap={1} style={{ flex: 1, minWidth: 260 }}>
             <ProgressBar label="Progress" value={done} max={Math.max(totalBoxes, 1)} hasValueLabel formatValueLabel={(v, m) => `${v} of ${m} counted`} />
           </VStack>
