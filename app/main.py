@@ -15,6 +15,9 @@ from app.models import (
     StoreCreate,
     StoreEvents,
     StoreRead,
+    Market, 
+    Region, 
+    StoreLocation,
 )
 
 STORE_NOT_FOUND = {404: {"description": "Store not found"}}
@@ -95,3 +98,17 @@ def get_store_events(store_id: int, session: Session = Depends(get_session)):
         select(StockCount).where(StockCount.store_id == store_id).order_by(StockCount.counted_on)
     ).all()
     return {"store": store, "deliveries": deliveries, "counts": counts}
+
+
+@app.get("/locations", response_model=list[StoreLocation])
+def list_locations(session: Session = Depends(get_session)):
+    rows = session.exec(
+        select(Store, Market, Region)
+        .join(Market, Store.market_id == Market.id)
+        .join(Region, Market.region_id == Region.id)
+        .order_by(Region.name, Market.name, Store.name)
+    ).all()
+    return [
+        StoreLocation(store_id=s.id, store=s.name, city=s.city, market=m.name, region=r.name)
+        for s, m, r in rows
+    ]

@@ -6,6 +6,7 @@ from sqlmodel import Field, SQLModel
 class StoreBase(SQLModel):
     name: str = Field(min_length=1, max_length=100)
     city: str = Field(max_length=100)
+    market_id: int | None = Field(default=None, foreign_key="market.id")
 
 
 class Store(StoreBase, table=True):
@@ -20,6 +21,28 @@ class StoreCreate(StoreBase):
 class StoreRead(StoreBase):
     id: int
     created_at: datetime
+
+
+class Category(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(max_length=100, unique=True)
+
+class Item(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    sku: str = Field(max_length=20, unique=True)
+    name: str = Field(max_length=100)
+    unit: str = Field(max_length=30)
+    category_id: int = Field(foreign_key="category.id")
+
+class Vendor(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(max_length=100, unique=True)
+    vendor_type: str = Field(max_length=30)
+
+class VendorItem(SQLModel, table=True):
+    vendor_id: int = Field(foreign_key="vendor.id", primary_key=True)
+    item_id: int = Field(foreign_key="item.id", primary_key=True)
+    case_cost: float = Field(gt=0)
 
 
 class DeliveryBase(SQLModel):
@@ -71,3 +94,28 @@ class StoreEvents(SQLModel):
     store: StoreRead
     deliveries: list[DeliveryRead]
     counts: list[CountRead]
+
+
+class Corporate(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(max_length=100)
+
+
+class Region(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    corporate_id: int = Field(foreign_key="corporate.id")
+    name: str = Field(max_length=100)
+
+
+class Market(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    region_id: int = Field(foreign_key="region.id")
+    name: str = Field(max_length=100)
+
+
+class StoreLocation(SQLModel):
+    store_id: int
+    store: str
+    city: str
+    market: str
+    region: str

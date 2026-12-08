@@ -33,16 +33,28 @@ def highlight(row):
     return [color] * len(row)
 
 
-# ---------- Sidebar: pick a store and a threshold ----------
-stores = api_get("/stores")
-if not stores:
-    st.info("No stores yet. Add one with POST /stores in the API docs.")
+# ---------- Sidebar: pick region -> market -> store, and a threshold ----------
+locations = api_get("/locations")
+if not locations:
+    st.info("No stores yet. Run: python -m scripts.seed")
     st.stop()
 
 with st.sidebar:
     st.header("📦 ShelfSignal")
-    labels = {f"{s['name']} · {s['city']} (#{s['id']})": s for s in stores}
-    store = labels[st.selectbox("Store", list(labels))]
+
+    regions = sorted({loc["region"] for loc in locations})
+    region = st.selectbox("Region", regions)
+
+    markets = sorted({loc["market"] for loc in locations if loc["region"] == region})
+    market = st.selectbox("Market", markets)
+
+    market_stores = [loc for loc in locations if loc["market"] == market]
+    picked = st.selectbox(
+        "Store", market_stores,
+        format_func=lambda loc: f"{loc['store']} · {loc['city']}",
+    )
+    store = {"id": picked["store_id"], "name": picked["store"], "city": picked["city"]}
+
     threshold = st.slider(
         "Flag shortages above (%)", min_value=0, max_value=25, value=5,
         help="Small differences are often counting noise. Only shortages bigger than this are flagged.",
