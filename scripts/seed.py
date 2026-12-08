@@ -222,44 +222,60 @@ def seed_catalog(session):
 
 
 def seed_activity(session, stores, supplies):
-    """Two weeks of deliveries and one stock count per store, with a few problems
-    mixed in so the dashboard has something to flag."""
+    """Two weeks of invoices and one stock count per store, with a few problems
+    mixed in so the app has something to flag.
+
+    A real invoice has several lines: one per item on the truck. Every line is
+    saved as one Delivery row, and all lines of an invoice share its number.
+    """
     today = date.today()
     invoice = 5001
+    vendor_names = list(supplies)
+    vendor_weights = [3, 1, 1]  # the broadline vendor delivers most often
+
     for store in stores:
-        delivered = {}
-        for _ in range(6):
-            vendor_name = random.choice(list(supplies))
-            item = random.choice(supplies[vendor_name])
-            qty = random.randint(2, 20)
-            delivery = Delivery(
-                store_id=store.id, vendor=vendor_name, item=item.name, quantity=qty,
-                delivered_on=today - timedelta(days=random.randint(1, 14)),
-                reference=f"INV-{invoice}",
-            )
-            session.add(delivery)
-            delivered[item.name] = delivered.get(item.name, 0) + qty
+        delivered = {}  # item name -> units delivered, used for the stock count
+        store_lines = []
+
+        for _ in range(5):  # 5 invoices per store
+            vendor_name = random.choices(vendor_names, weights=vendor_weights)[0]
+            items = random.sample(supplies[vendor_name], random.randint(3, min(8, len(supplies[vendor_name]))))
+            delivered_on = today - timedelta(days=random.randint(1, 14))
+            for item in items:
+                qty = random.randint(2, 20)
+                line = Delivery(
+                    store_id=store.id, vendor=vendor_name, item=item.name, quantity=qty,
+                    delivered_on=delivered_on, reference=f"INV-{invoice}",
+                )
+                session.add(line)
+                store_lines.append(line)
+                delivered[item.name] = delivered.get(item.name, 0) + qty
             invoice += 1
 
-        # About 1 store in 5 gets a duplicate invoice (same invoice sent twice)
-        if random.random() < 0.2:
+        # About 1 store in 4 gets a duplicate line (the same invoice line entered twice)
+        if random.random() < 0.25:
+            line = random.choice(store_lines)
             session.add(Delivery(
-                store_id=store.id, vendor=delivery.vendor, item=delivery.item,
-                quantity=delivery.quantity, delivered_on=delivery.delivered_on,
-                reference=delivery.reference,
+                store_id=store.id, vendor=line.vendor, item=line.item, quantity=line.quantity,
+                delivered_on=line.delivered_on, reference=line.reference,
             ))
 
         # Count what was delivered, plus a few extra items from the shelf
         counted_items = list(delivered)
-        for item in random.sample(supplies["Summit Foodservice"], 6):
+        for item in random.sample(supplies["Summit Foodservice"], 4):
             if item.name not in delivered:
                 counted_items.append(item.name)
                 delivered[item.name] = random.randint(5, 40)
 
         for item_name in counted_items:
             expected = delivered[item_name]
-            if random.random() < 0.25:  # about 1 in 4 items comes up short
-                counted = max(0, expected - random.randint(1, max(1, expected // 3)))
+            roll = random.random()
+            if roll < 0.15:  # clearly short
+                counted = max(0, expected - random.randint(2, max(2, expected // 3)))
+            elif roll < 0.25:  # off by one: usually counting noise
+                counted = expected - 1
+            elif roll < 0.30:  # a little extra on the shelf
+                counted = expected + random.randint(1, 3)
             else:
                 counted = expected
             session.add(StockCount(

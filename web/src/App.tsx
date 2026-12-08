@@ -1,247 +1,163 @@
 import { useEffect, useState } from 'react'
+import { Theme } from '@astryxdesign/core/theme'
+import { themes, type ThemeSlug } from './astryx-themes'
+import { AppShell } from '@astryxdesign/core/AppShell'
+import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
 import { VStack } from '@astryxdesign/core/VStack'
 import { HStack } from '@astryxdesign/core/HStack'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Text } from '@astryxdesign/core/Text'
-import { Selector } from '@astryxdesign/core/Selector'
-import { Card } from '@astryxdesign/core/Card'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
-import { TabList, Tab } from '@astryxdesign/core/TabList'
-import { Table } from '@astryxdesign/core/Table'
+import { Selector } from '@astryxdesign/core/Selector'
+import { getJSON, type CatalogItem, type Location, type StoreEvents } from './api'
+import { THRESHOLD, groupInvoices, isShort } from './analysis'
+import { Overview } from './pages/Overview'
+import { Invoices } from './pages/Invoices'
+import { Counts } from './pages/Counts'
+import { Catalog } from './pages/Catalog'
 
-const API_URL = 'http://127.0.0.1:8000'
-const THRESHOLD = 5 // flag shortages bigger than 5%
+type Page = 'overview' | 'invoices' | 'counts' | 'catalog'
 
-// ---------- Shapes of the data the API sends (the contract) ----------
-
-type Location = {
-  store_id: number
-  store: string
-  city: string
-  market: string
-  region: string
-}
-
-type Delivery = {
-  id: number
-  vendor: string
-  item: string
-  quantity: number
-  delivered_on: string
-  reference: string
-}
-
-type Count = {
-  id: number
-  item: string
-  counted_qty: number
-  expected_qty: number
-  counted_on: string
-}
-
-type StoreEvents = {
-  deliveries: Delivery[]
-  counts: Count[]
-}
-
-// ---------- Small building block: one metric card ----------
-
-function Metric({ label, value }: { label: string; value: number }) {
-  return (
-    <Card padding={4} width={200}>
-      <VStack gap={1}>
-        <Text color="secondary">{label}</Text>
-        <Heading level={2}>{value}</Heading>
-      </VStack>
-    </Card>
-  )
-}
-
-// ---------- The page ----------
+const PAGES: { id: Page; label: string; icon: string; title: string }[] = [
+  { id: 'overview', label: 'Overview', icon: '📊', title: 'Store overview' },
+  { id: 'invoices', label: 'Invoices', icon: '🧾', title: 'Invoices' },
+  { id: 'counts', label: 'Stock counts', icon: '📋', title: 'Stock counts' },
+  { id: 'catalog', label: 'Item catalog', icon: '📦', title: 'Item catalog' },
+]
 
 export default function App() {
+  const [page, setPage] = useState<Page>('overview')
   const [locations, setLocations] = useState<Location[]>([])
+  const [catalog, setCatalog] = useState<CatalogItem[]>([])
   const [region, setRegion] = useState<string>()
   const [market, setMarket] = useState<string>()
   const [storeId, setStoreId] = useState<string>()
   const [events, setEvents] = useState<StoreEvents>()
-  const [tab, setTab] = useState('alerts')
+  const [message, setMessage] = useState<string>()
+  const [loadError, setLoadError] = useState<string>()
 
-  // Load all stores once, when the page opens
+  // Look and feel, remembered in the browser between visits
+  const [themeSlug, setThemeSlug] = useState<ThemeSlug>((localStorage.getItem('theme') as ThemeSlug) ?? 'neutral')
+  const [mode, setMode] = useState<'light' | 'dark' | 'system'>((localStorage.getItem('mode') as 'light' | 'dark' | 'system') ?? 'light')
+  useEffect(() => { localStorage.setItem('theme', themeSlug); localStorage.setItem('mode', mode) }, [themeSlug, mode])
+
+  // Load stores and the item catalog once, when the app opens
   useEffect(() => {
-    fetch(`${API_URL}/locations`)
-      .then((response) => response.json())
-      .then((data: Location[]) => setLocations(data))
+    getJSON<Location[]>('/locations').then(setLocations).catch(() => setLoadError('Cannot reach the API. Is it running on port 8000?'))
+    getJSON<CatalogItem[]>('/catalog').then(setCatalog).catch(() => {})
   }, [])
 
-  // Load deliveries and counts every time a different store is picked
+  // Reload a store's invoices and counts (when picked, and after saving)
+  const loadEvents = (id: string) => getJSON<StoreEvents>(`/stores/${id}/events`).then(setEvents)
+
   useEffect(() => {
-    if (!storeId) return
-    fetch(`${API_URL}/stores/${storeId}/events`)
-      .then((response) => response.json())
-      .then((data: StoreEvents) => setEvents(data))
+    if (storeId) loadEvents(storeId)
   }, [storeId])
 
-  const regions = [...new Set(locations.map((loc) => loc.region))]
-  const markets = [...new Set(locations.filter((loc) => loc.region === region).map((loc) => loc.market))]
-  const stores = locations.filter((loc) => loc.market === market)
-  const picked = locations.find((loc) => String(loc.store_id) === storeId)
+  const handleSaved = (text: string) => {
+    setMessage(text)
+    if (storeId) loadEvents(storeId)
+  }
 
-  // ---------- Analysis: the same rules as the Streamlit dashboard ----------
-  const deliveries = events?.deliveries ?? []
-  const counts = events?.counts ?? []
+  const regions = [...new Set(locations.map((l) => l.region))]
+  const markets = [...new Set(locations.filter((l) => l.region === region).map((l) => l.market))]
+  const stores = locations.filter((l) => l.market === market)
+  const picked = locations.find((l) => String(l.store_id) === storeId)
+  const current = PAGES.find((p) => p.id === page)!
 
-  const timesSeen: Record<string, number> = {}
-  for (const d of deliveries) timesSeen[d.reference] = (timesSeen[d.reference] ?? 0) + 1
-  const isDuplicate = (d: Delivery) => timesSeen[d.reference] > 1
-  const duplicateInvoices = Object.keys(timesSeen).filter((ref) => timesSeen[ref] > 1)
+  // Little counters next to the menu items
+  const dupInvoices = events ? groupInvoices(events.deliveries).filter((i) => i.hasDuplicate).length : 0
+  const shortItems = events ? events.counts.filter(isShort).length : 0
+  const counters: Record<Page, number> = { overview: dupInvoices + shortItems, invoices: dupInvoices, counts: shortItems, catalog: 0 }
 
-  const gap = (c: Count) => c.counted_qty - c.expected_qty
-  const gapPct = (c: Count) => (gap(c) / Math.max(c.expected_qty, 1)) * 100
-  const isShort = (c: Count) => gapPct(c) < -THRESHOLD
-  const shortCounts = counts.filter(isShort)
-  const unitsMissing = shortCounts.reduce((total, c) => total - gap(c), 0)
+  const sideNav = (
+    <SideNav
+      header={<SideNavHeading heading="ShelfSignal" subheading="Inventory signals" icon={<span style={{ fontSize: 22 }}>📦</span>} />}
+      footer={
+        <VStack gap={3} padding={2}>
+          <Selector
+            label="Theme"
+            options={Object.keys(themes).map((slug) => ({ value: slug, label: slug[0].toUpperCase() + slug.slice(1) }))}
+            value={themeSlug}
+            onChange={(v) => v && setThemeSlug(v as ThemeSlug)}
+          />
+          <Selector
+            label="Color mode"
+            options={[{ value: 'light', label: '☀️ Light' }, { value: 'dark', label: '🌙 Dark' }, { value: 'system', label: '💻 Match my computer' }]}
+            value={mode}
+            onChange={(v) => v && setMode(v as typeof mode)}
+          />
+        </VStack>
+      }
+    >
+      <SideNavSection title="Store">
+        {PAGES.map((p) => (
+          <SideNavItem
+            key={p.id}
+            label={p.label}
+            icon={<span>{p.icon}</span>}
+            isSelected={page === p.id}
+            onClick={() => { setPage(p.id); setMessage(undefined) }}
+            size="lg"
+            endContent={counters[p.id] > 0 ? <Badge label={String(counters[p.id])} variant={p.id === 'invoices' ? 'error' : 'warning'} /> : undefined}
+          />
+        ))}
+      </SideNavSection>
+    </SideNav>
+  )
 
   return (
-    <VStack gap={6} padding={8} maxWidth={1200}>
-      {/* Header */}
-      <HStack gap={3} vAlign="center">
-        <VStack gap={1}>
-          <Heading level={1}>📦 ShelfSignal</Heading>
-          <Text color="secondary">Catch duplicate invoices and short counts, store by store.</Text>
-        </VStack>
-      </HStack>
-
-      {/* Region -> Market -> Store */}
-      <HStack gap={3}>
-        <Selector
-          label="Region"
-          options={regions}
-          value={region}
-          onChange={(value) => { setRegion(value ?? undefined); setMarket(undefined); setStoreId(undefined); setEvents(undefined) }}
-          width={220}
-        />
-        <Selector
-          label="Market"
-          options={markets}
-          value={market}
-          onChange={(value) => { setMarket(value ?? undefined); setStoreId(undefined); setEvents(undefined) }}
-          isDisabled={!region}
-          width={220}
-        />
-        <Selector
-          label="Store"
-          options={stores.map((loc) => ({ value: String(loc.store_id), label: `${loc.store} · ${loc.city}` }))}
-          value={storeId}
-          onChange={(value) => setStoreId(value ?? undefined)}
-          isDisabled={!market}
-          width={260}
-        />
-      </HStack>
-
-      {!picked || !events ? (
-        <Text color="secondary">Pick a region, market and store to begin.</Text>
-      ) : (
-        <VStack gap={5}>
-          {/* Store title */}
-          <VStack gap={1}>
-            <HStack gap={2} vAlign="center">
-              <Heading level={2}>{picked.store} · {picked.city}</Heading>
-              <Badge label={picked.market} variant="blue" />
-              <Badge label={picked.region} variant="purple" />
-            </HStack>
-            <Text color="secondary">Shortages flagged above {THRESHOLD}%</Text>
-          </VStack>
-
-          {/* Metric cards */}
-          <HStack gap={3} wrap="wrap">
-            <Metric label="Deliveries" value={deliveries.length} />
-            <Metric label="Duplicate invoices" value={duplicateInvoices.length} />
-            <Metric label="Items short" value={shortCounts.length} />
-            <Metric label="Units missing" value={unitsMissing} />
+    <Theme theme={themes[themeSlug]} mode={mode}>
+    <AppShell sideNav={sideNav} variant="wash">
+      <VStack gap={6} padding={8} width="100%" maxWidth={1400} style={{ margin: '0 auto' }}>
+        {/* Page header with the Region -> Market -> Store picker */}
+        <VStack gap={4}>
+          <HStack gap={3} vAlign="center" justify="between" wrap="wrap">
+            <VStack gap={1}>
+              <Heading level={1}>{current.title}</Heading>
+              {picked ? (
+                <HStack gap={2} vAlign="center">
+                  <Text type="large">{picked.store} · {picked.city}</Text>
+                  <Badge label={picked.market} variant="blue" />
+                  <Badge label={picked.region} variant="purple" />
+                </HStack>
+              ) : (
+                <Text type="large" color="secondary">Catch duplicate invoices and short counts, store by store.</Text>
+              )}
+            </VStack>
           </HStack>
 
-          {/* Tabs */}
-          <TabList value={tab} onChange={setTab} hasDivider>
-            <Tab value="alerts" label={`Alerts (${duplicateInvoices.length + shortCounts.length})`} />
-            <Tab value="deliveries" label={`Deliveries (${deliveries.length})`} />
-            <Tab value="counts" label={`Stock counts (${counts.length})`} />
-          </TabList>
-
-          {tab === 'alerts' && (
-            <VStack gap={2}>
-              {duplicateInvoices.length + shortCounts.length === 0 && (
-                <Banner status="success" title="All clear: no duplicates and no shortages." />
-              )}
-              {duplicateInvoices.map((ref) => (
-                <Banner
-                  key={ref}
-                  status="error"
-                  title={`Duplicate invoice ${ref}`}
-                  description={`This invoice was logged ${timesSeen[ref]} times. Check before paying.`}
-                />
-              ))}
-              {shortCounts.map((c) => (
-                <Banner
-                  key={c.id}
-                  status="warning"
-                  title={`${c.item} is short by ${-gap(c)}`}
-                  description={`Counted ${c.counted_qty}, expected ${c.expected_qty} (${gapPct(c).toFixed(1)}%) on ${c.counted_on}.`}
-                />
-              ))}
-            </VStack>
-          )}
-
-          {tab === 'deliveries' && (
-            <Table
-              data={deliveries}
-              idKey="id"
-              hasHover
-              columns={[
-                { key: 'delivered_on', header: 'Date' },
-                { key: 'vendor', header: 'Vendor' },
-                { key: 'item', header: 'Item' },
-                { key: 'quantity', header: 'Qty', align: 'end' },
-                {
-                  key: 'reference',
-                  header: 'Invoice',
-                  renderCell: (d) => (
-                    <HStack gap={2} vAlign="center">
-                      <Text>{d.reference}</Text>
-                      {isDuplicate(d) && <Badge label="Duplicate" variant="error" />}
-                    </HStack>
-                  ),
-                },
-              ]}
-            />
-          )}
-
-          {tab === 'counts' && (
-            <Table
-              data={counts}
-              idKey="id"
-              hasHover
-              columns={[
-                { key: 'counted_on', header: 'Date' },
-                { key: 'item', header: 'Item' },
-                { key: 'expected_qty', header: 'Expected', align: 'end' },
-                { key: 'counted_qty', header: 'Counted', align: 'end' },
-                {
-                  key: 'status',
-                  header: 'Status',
-                  renderCell: (c) =>
-                    isShort(c) ? (
-                      <Badge label={`Short ${gapPct(c).toFixed(1)}%`} variant="warning" />
-                    ) : (
-                      <Text color="secondary">OK</Text>
-                    ),
-                },
-              ]}
-            />
-          )}
+          <HStack gap={4} wrap="wrap">
+            <Selector label="Region" options={regions} value={region} size="lg" width={240}
+              onChange={(v) => { setRegion(v ?? undefined); setMarket(undefined); setStoreId(undefined); setEvents(undefined) }} />
+            <Selector label="Market" options={markets} value={market} size="lg" width={240} isDisabled={!region}
+              onChange={(v) => { setMarket(v ?? undefined); setStoreId(undefined); setEvents(undefined) }} />
+            <Selector label="Store" size="lg" width={300} isDisabled={!market} value={storeId}
+              options={stores.map((l) => ({ value: String(l.store_id), label: `${l.store} · ${l.city}` }))}
+              onChange={(v) => { setStoreId(v ?? undefined); setMessage(undefined) }} />
+          </HStack>
         </VStack>
-      )}
-    </VStack>
+
+        {loadError && <Banner status="error" title={loadError} />}
+        {message && <Banner status="success" title={message} isDismissable onDismiss={() => setMessage(undefined)} />}
+
+        {/* The catalog doesn't need a store; every other page does */}
+        {page === 'catalog' ? (
+          <Catalog catalog={catalog} />
+        ) : !picked || !events ? (
+          <Banner status="info" title="Pick a region, market and store to begin." />
+        ) : page === 'overview' ? (
+          <Overview events={events} />
+        ) : page === 'invoices' ? (
+          <Invoices storeId={picked.store_id} events={events} catalog={catalog} onSaved={handleSaved} />
+        ) : (
+          <Counts storeId={picked.store_id} events={events} catalog={catalog} onSaved={handleSaved} />
+        )}
+
+        <Text color="secondary">Shortages are flagged when a count is more than {THRESHOLD}% below expected.</Text>
+      </VStack>
+    </AppShell>
+    </Theme>
   )
 }
