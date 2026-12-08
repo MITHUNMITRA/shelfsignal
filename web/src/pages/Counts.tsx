@@ -1,64 +1,114 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { VStack } from '@astryxdesign/core/VStack'
 import { HStack } from '@astryxdesign/core/HStack'
+import { Heading } from '@astryxdesign/core/Heading'
 import { Text } from '@astryxdesign/core/Text'
+import { Card } from '@astryxdesign/core/Card'
+import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
-import { Table, useTableSortable, useTableSortableState } from '@astryxdesign/core/Table'
-import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
-import { Selector } from '@astryxdesign/core/Selector'
+import { Table, proportional, useTableSortable, useTableSortableState } from '@astryxdesign/core/Table'
+import { Drawer } from '@astryxdesign/core/Drawer'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
-import { TextInput } from '@astryxdesign/core/TextInput'
-import { NumberInput } from '@astryxdesign/core/NumberInput'
-import { Divider } from '@astryxdesign/core/Divider'
-import { postJSON, today, type CatalogItem, type Count, type StoreEvents } from '../api'
-import { THRESHOLD, countStatus, gap, isShort } from '../analysis'
+import { getJSON, type CatalogItem, type User, type Count, type CountForm, type StoreEvents } from '../api'
+import { countStatus, eachPerCase, levelColor, varianceLevel, type VarianceLevel } from '../analysis'
 import { Status } from '../status'
+import { CountWalk } from './CountWalk'
+import { clock, loadDraft, took } from './countMath'
 
 type Props = {
   storeId: number
+  user: User
   events: StoreEvents
   catalog: CatalogItem[]
   onSaved: (message: string) => void
 }
 
-// Extra fields (difference, status) exist so those columns can be sorted
-type CountRow = Count & { difference: number; status: string }
+// How many lines of a form landed at each variance level
+function summarize(lines: Count[]) {
+  const tally: Record<VarianceLevel, number> = { notCounted: 0, match: 0, over: 0, noise: 0, short: 0 }
+  for (const l of lines) tally[varianceLevel(l.counted_qty, l.expected_qty)]++
+  return tally
+}
 
-export function Counts({ storeId, events, catalog, onSaved }: Props) {
-  const [isCounting, setIsCounting] = useState(false)
-  const [show, setShow] = useState('all')
-  const [search, setSearch] = useState('')
+// One table row per count form (extra fields exist so those columns can be sorted)
+type FormRow = CountForm & {
+  items: number; short: number; over: number; noise: number; match: number
+  submitted: string // e.g. "6:05 – 6:27 AM · 22 min"
+  accuracy: number // % of lines within 5% of expected
+  missingCases: number // cases short, adding up only the lines that are short
+  missingValue: number // dollar value of those missing cases
+}
 
-  const rows: CountRow[] = events.counts.map((c) => ({
-    ...c,
-    difference: gap(c),
-    status: countStatus(c.counted_qty, c.expected_qty).label,
-  }))
-  const filtered = rows.filter(
-    (r) =>
-      (show === 'all' || (show === 'short' ? isShort(r) : !isShort(r))) &&
-      r.item.toLowerCase().includes(search.toLowerCase()),
-  )
+// "2026-12-08" -> "Tue, Dec 8" (read as a local date, not UTC)
+const shortDate = (d: string) => new Date(`${d}T00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 
-  const { sortedData, sortConfig } = useTableSortableState<CountRow>({
-    data: filtered,
-    defaultSort: [{ sortKey: 'difference', direction: 'ascending' }], // worst shortages first
+const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+
+// ======================================================================
+// The Stock counts page: a list of count forms
+// ======================================================================
+
+export function Counts({ storeId, events, catalog, user, onSaved }: Props) {
+  const [forms, setForms] = useState<CountForm[]>([])
+  const [opened, setOpened] = useState<CountForm>()
+  const [counting, setCounting] = useState<'walk'>() // which way of counting is open
+
+  const loadForms = () => getJSON<CountForm[]>(`/stores/${storeId}/count-forms`).then(setForms)
+  useEffect(() => { loadForms() }, [storeId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const byName = new Map(catalog.map((c) => [c.name, c]))
+  const rows: FormRow[] = forms.map((f) => {
+    const t = summarize(f.lines)
+    let missingCases = 0
+    let missingValue = 0
+    for (const l of f.lines) {
+      if (varianceLevel(l.counted_qty, l.expected_qty) !== 'short') continue
+      const item = byName.get(l.item)
+      // Lines counted in "each" are turned back into cases before pricing
+      const perCase = l.uom === 'each' ? eachPerCase(item?.unit) : 1
+      const cases = (l.expected_qty - l.counted_qty) / perCase
+      missingCases += cases
+      missingValue += cases * (item?.case_cost ?? 0)
+    }
+    return {
+      ...f, items: f.lines.length, short: t.short, over: t.over, noise: t.noise, match: t.match,
+      submitted: f.started_at
+        ? `${clock(f.started_at)} – ${clock(f.created_at)} · ${took(f.started_at, f.created_at)}`
+        : `at ${clock(f.created_at)}`,
+      accuracy: f.lines.length ? Math.round(((t.match + t.noise) / f.lines.length) * 100) : 100,
+      missingCases: Math.round(missingCases * 10) / 10,
+      missingValue,
+    }
   })
-  const sortPlugin = useTableSortable<CountRow>(sortConfig)
+  const { sortedData, sortConfig } = useTableSortableState<FormRow>({
+    data: rows,
+    defaultSort: [{ sortKey: 'counted_on', direction: 'descending' }],
+  })
+  const sortPlugin = useTableSortable<FormRow>(sortConfig)
+
+  // While counting, the count takes over the whole page
+  if (counting) {
+    return (
+      <CountWalk storeId={storeId} events={events} catalog={catalog} user={user}
+        onClose={() => setCounting(undefined)}
+        onSaved={(message) => { setCounting(undefined); loadForms(); onSaved(message) }} />
+    )
+  }
+  const draft = loadDraft(storeId)
+  const draftItems = draft ? Object.keys(draft.entries).length : 0
 
   return (
     <VStack gap={5}>
-      <HStack gap={4} vAlign="end" justify="between" wrap="wrap">
-        <HStack gap={4} vAlign="end" wrap="wrap">
-          <SegmentedControl label="Show" value={show} onChange={setShow} size="lg">
-            <SegmentedControlItem value="all" label={`All (${rows.length})`} />
-            <SegmentedControlItem value="short" label={`Short (${rows.filter(isShort).length})`} />
-            <SegmentedControlItem value="ok" label={`No action needed (${rows.filter((r) => !isShort(r)).length})`} />
-          </SegmentedControl>
-          <TextInput label="Search" isLabelHidden value={search} onChange={setSearch} placeholder="Search items" size="lg" />
+      {draftItems > 0 && (
+        <Banner status="warning" title={`You have an unfinished count${draft?.countedBy ? ` by ${draft.countedBy}` : ''} with ${draftItems} item(s) counted.`}
+          endContent={<Button label="Continue counting →" variant="primary" onClick={() => setCounting('walk')} />} />
+      )}
+      <HStack gap={3} vAlign="center" justify="between">
+        <Text type="large" color="secondary">{forms.length} count forms at this store. Click one to see its lines.</Text>
+        <HStack gap={2}>
+          {draftItems === 0 && <Button label="＋ Start stock count" variant="primary" size="lg" onClick={() => setCounting('walk')} />}
         </HStack>
-        <Button label="＋ Start stock count" variant="primary" size="lg" onClick={() => setIsCounting(true)} />
       </HStack>
 
       <Table
@@ -68,134 +118,125 @@ export function Counts({ storeId, events, catalog, onSaved }: Props) {
         density="spacious"
         plugins={{ sort: sortPlugin }}
         columns={[
-          { key: 'counted_on', header: 'Date', sortable: true },
-          { key: 'item', header: 'Item', sortable: true },
-          { key: 'expected_qty', header: 'Expected', align: 'end', sortable: true },
-          { key: 'counted_qty', header: 'Counted', align: 'end', sortable: true },
           {
-            key: 'difference', header: 'Difference', align: 'end', sortable: true,
-            renderCell: (c) => <Text weight={c.difference < 0 ? 'semibold' : 'normal'}>{c.difference > 0 ? `+${c.difference}` : c.difference}</Text>,
+            key: 'counted_on', header: 'Count form', sortable: true, width: proportional(1.1),
+            renderCell: (f) => (
+              <VStack gap={0} hAlign="start">
+                <Button label={`📋 ${shortDate(f.counted_on)} ›`} variant="ghost" onClick={() => setOpened(f)} />
+                <Text type="supporting" color="secondary">&nbsp;&nbsp;{f.items} items counted</Text>
+              </VStack>
+            ),
           },
           {
-            key: 'status', header: 'Status', sortable: true,
-            renderCell: (c) => <Status {...countStatus(c.counted_qty, c.expected_qty)} />,
+            key: 'counted_by', header: 'Counted by', sortable: true, width: proportional(1),
+            renderCell: (f) => (
+              <VStack gap={0}>
+                <Text>{f.counted_by}</Text>
+                <Text type="supporting" color="secondary">{f.submitted}</Text>
+              </VStack>
+            ),
+          },
+          {
+            key: 'accuracy', header: 'Accuracy', align: 'end', sortable: true, width: proportional(0.8),
+            renderCell: (f) => (
+              <Badge label={`${f.accuracy}%`} variant={f.accuracy >= 90 ? 'green' : f.accuracy >= 75 ? 'yellow' : 'red'} />
+            ),
+          },
+          {
+            key: 'missingValue', header: 'Value short', align: 'end', sortable: true, width: proportional(0.9),
+            renderCell: (f) =>
+              f.missingValue > 0 ? (
+                <VStack gap={0} hAlign="end">
+                  <Text weight="bold">{money(f.missingValue)}</Text>
+                  <Text type="supporting" color="secondary">{f.missingCases} cases</Text>
+                </VStack>
+              ) : (
+                <Text color="secondary">None</Text>
+              ),
+          },
+          {
+            key: 'short', header: 'Result', sortable: true, width: proportional(2.4),
+            renderCell: (f) => (
+              <HStack gap={2} wrap="wrap">
+                {f.short > 0 && <Badge label={`${f.short} short`} variant="red" />}
+                {f.noise > 0 && <Badge label={`${f.noise} small gap`} variant="yellow" />}
+                {f.over > 0 && <Badge label={`${f.over} over`} variant="blue" />}
+                {f.match > 0 && <Badge label={`${f.match} match`} variant="green" />}
+              </HStack>
+            ),
           },
         ]}
       />
 
-      {isCounting && (
-        <CountSheet
-          storeId={storeId}
-          events={events}
-          catalog={catalog}
-          onClose={() => setIsCounting(false)}
-          onSaved={(message) => { setIsCounting(false); onSaved(message) }}
-        />
-      )}
+      {/* Open one count form: its own lines, color-coded by variance */}
+      <Drawer isOpen={opened !== undefined} onOpenChange={(open) => !open && setOpened(undefined)} label="Count form" width={720} padding={6}>
+        {opened && <CountFormDetail form={opened} catalog={catalog} />}
+      </Drawer>
+
     </VStack>
   )
 }
 
-// ---------- The count sheet ----------
+// ======================================================================
+// Inside one count form (read-only)
+// ======================================================================
 
-type SheetRow = { item: string; expected: number; counted?: number }
-
-function CountSheet({ storeId, events, catalog, onClose, onSaved }: Props & { onClose: () => void }) {
-  // Start the sheet with every item delivered to this store.
-  // "Expected" = total units delivered (a simple starting point; you can change it).
-  const delivered: Record<string, number> = {}
-  for (const d of events.deliveries) delivered[d.item] = (delivered[d.item] ?? 0) + d.quantity
-
-  const [rows, setRows] = useState<SheetRow[]>(
-    Object.entries(delivered).sort().map(([item, expected]) => ({ item, expected })),
-  )
-  const [extraItem, setExtraItem] = useState<string>()
-  const [error, setError] = useState<string>()
-  const [isSaving, setIsSaving] = useState(false)
-
-  const update = (index: number, change: Partial<SheetRow>) =>
-    setRows(rows.map((row, i) => (i === index ? { ...row, ...change } : row)))
-
-  const addItem = () => {
-    if (!extraItem || rows.some((r) => r.item === extraItem)) return
-    setRows([...rows, { item: extraItem, expected: 0 }])
-    setExtraItem(undefined)
-  }
-
-  const filled = rows.filter((r) => r.counted !== undefined && r.counted !== null)
-  const shortSoFar = filled.filter((r) => isShort({ counted_qty: r.counted!, expected_qty: r.expected } as Count)).length
-
-  async function save() {
-    if (filled.length === 0) return setError('Enter a counted quantity for at least one item.')
-    setIsSaving(true)
-    try {
-      for (const r of filled) {
-        await postJSON('/counts', {
-          store_id: storeId, item: r.item, counted_qty: r.counted, expected_qty: r.expected, counted_on: today(),
-        })
-      }
-      onSaved(`Saved stock count: ${filled.length} item(s), ${shortSoFar} short.`)
-    } catch (e) {
-      setError(String(e))
-    } finally {
-      setIsSaving(false)
-    }
-  }
+function CountFormDetail({ form, catalog }: { form: CountForm; catalog: CatalogItem[] }) {
+  const [show, setShow] = useState('variance')
+  const tally = summarize(form.lines)
+  const packOf = (item: string) => catalog.find((i) => i.name === item)?.unit
+  // Biggest problems first: short, small gap, over, then matches
+  const order: VarianceLevel[] = ['short', 'noise', 'over', 'match', 'notCounted']
+  const lines = [...form.lines]
+    .filter((l) => show === 'all' || varianceLevel(l.counted_qty, l.expected_qty) !== 'match')
+    .sort((a, b) => order.indexOf(varianceLevel(a.counted_qty, a.expected_qty)) - order.indexOf(varianceLevel(b.counted_qty, b.expected_qty)))
 
   return (
-    <Dialog isOpen onOpenChange={(open) => !open && onClose()} width={880} maxHeight="95dvh" purpose="form" padding={6}>
-      <DialogHeader title={`Stock count · ${today()}`} subtitle="Walk the shelves and type what you see. Leave an item blank to skip it." onOpenChange={(open) => !open && onClose()} />
-      <VStack gap={4}>
-        {/* Column headings, written once */}
-        <HStack gap={3}>
-          <Text weight="semibold" style={{ flex: 1 }}>Item</Text>
-          <Text weight="semibold" style={{ width: 140 }}>Expected</Text>
-          <Text weight="semibold" style={{ width: 140 }}>Counted</Text>
-          <Text weight="semibold" style={{ width: 210 }}>Result</Text>
-        </HStack>
-        <Divider />
+    <VStack gap={4}>
+      <VStack gap={1}>
+        <Heading level={2}>📋 Count of {form.counted_on}</Heading>
+        <Text color="secondary">Counted by {form.counted_by} · {form.lines.length} items</Text>
+        <Text color="secondary">
+          🕒 {form.started_at ? `Started ${clock(form.started_at)} · ` : ''}Submitted {clock(form.created_at)}
+          {form.started_at ? ` · took ${took(form.started_at, form.created_at)}` : ''}
+        </Text>
+      </VStack>
 
-        {/* Only the item rows scroll; the headings and the Save button always stay on screen */}
-        <VStack gap={3} isScrollable style={{ maxHeight: '45dvh', paddingRight: 8 }}>
-        {rows.map((row, index) => {
-          const hasCount = row.counted !== undefined && row.counted !== null
+      <HStack gap={2} wrap="wrap">
+        <Badge label={`${tally.short} short`} variant="red" />
+        <Badge label={`${tally.noise} small gap`} variant="yellow" />
+        <Badge label={`${tally.over} over`} variant="blue" />
+        <Badge label={`${tally.match} match`} variant="green" />
+      </HStack>
+
+      <SegmentedControl label="Show" value={show} onChange={setShow} size="lg">
+        <SegmentedControlItem value="variance" label={`With variance (${form.lines.length - tally.match})`} />
+        <SegmentedControlItem value="all" label={`All items (${form.lines.length})`} />
+      </SegmentedControl>
+
+      {lines.length === 0 && <Banner status="success" title="Every item on this form matched what was expected." />}
+
+      <VStack gap={2}>
+        {lines.map((l) => {
+          const level = varianceLevel(l.counted_qty, l.expected_qty)
+          const unit = l.uom === 'each' ? 'each' : 'cases'
           return (
-            <HStack key={row.item} gap={3} vAlign="center">
-              <Text type="large" style={{ flex: 1 }}>{row.item}</Text>
-              <NumberInput label={`Expected ${row.item}`} isLabelHidden value={row.expected} onChange={(v) => update(index, { expected: v })} min={0} size="lg" width={140} />
-              <NumberInput label={`Counted ${row.item}`} isLabelHidden value={row.counted} onChange={(v) => update(index, { counted: v })} min={0} size="lg" width={140} placeholder="—" />
-              <div style={{ width: 210 }}>
-                {hasCount ? <Status {...countStatus(row.counted!, row.expected)} /> : <Text color="secondary">Not counted yet</Text>}
-              </div>
-            </HStack>
+            <Card key={l.id} padding={3} variant={levelColor[level]}>
+              <HStack gap={3} vAlign="center" justify="between">
+                <VStack gap={0.5}>
+                  <Text type="large" weight="semibold">{l.item}</Text>
+                  <Text color="secondary">Counted {l.counted_qty} {unit} · expected {l.expected_qty} {unit}{packOf(l.item) ? ` · pack: ${packOf(l.item)}` : ''}</Text>
+                  {l.areas && l.areas.length > 0 && (
+                    <Text type="supporting" color="secondary">📍 {l.areas.map((a) => `${a.area}: ${a.counted_qty}`).join(' · ')}</Text>
+                  )}
+                </VStack>
+                <Status {...countStatus(l.counted_qty, l.expected_qty)} />
+              </HStack>
+            </Card>
           )
         })}
-        </VStack>
-
-        <Divider />
-        <HStack gap={3} vAlign="end">
-          <Selector
-            label="Count another item from the catalog"
-            options={catalog.map((i) => ({ value: i.name, label: i.name, description: i.category }))}
-            value={extraItem}
-            onChange={(v) => setExtraItem(v ?? undefined)}
-            hasSearch
-            size="lg"
-            width={440}
-          />
-          <Button label="＋ Add to sheet" onClick={addItem} isDisabled={!extraItem} size="lg" />
-        </HStack>
-
-        {error && <Banner status="error" title={error} />}
-
-        <HStack gap={3} vAlign="center" justify="between">
-          <Text type="large">{filled.length} of {rows.length} counted · {shortSoFar} short (over {THRESHOLD}%)</Text>
-          <HStack gap={3}>
-            <Button label="Cancel" variant="ghost" size="lg" onClick={onClose} />
-            <Button label={isSaving ? 'Saving…' : 'Save count'} variant="primary" size="lg" onClick={save} isDisabled={isSaving} />
-          </HStack>
-        </HStack>
       </VStack>
-    </Dialog>
+    </VStack>
   )
 }
+

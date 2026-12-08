@@ -2,3 +2,13 @@
 html {
   font-size: 125%;
 }
+
+/* ShelfSignal brand color: the Neutral theme's main buttons are black by default.
+   This swaps them to a friendly blue (lighter blue in dark mode). Other themes keep their own colors. */
+[data-astryx-theme="neutral"] {
+  --color-accent: light-dark(#1f6feb, #6d9cfe);
+  --color-text-accent: light-dark(#1f6feb, #6d9cfe);
+  --color-icon-accent: light-dark(#1f6feb, #6d9cfe);
+  --color-accent-muted: light-dark(#cfe0fb, #2a3f66);
+  --color-on-accent: #ffffff;
+}

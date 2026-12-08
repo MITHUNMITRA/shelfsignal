@@ -60,3 +60,45 @@ export function countStatus(counted: number, expected: number): StatusInfo {
   if (pct < -THRESHOLD) return { variant: 'warning', label: `Short ${-diff} (${pct.toFixed(0)}%)` }
   return { variant: 'neutral', label: `Within tolerance (${diff})` }
 }
+
+// ---------- Units of measure ----------
+
+// How many single units ("each") are in one case, read from the pack size text.
+// "case of 96" -> 96, "4 x 10 lb" -> 4, "15 dozen" -> 180, "35 lb jug" -> 1 (no smaller unit)
+export function eachPerCase(packSize: string | undefined): number {
+  if (!packSize) return 1
+  const caseOf = packSize.match(/case of (\d+)/)
+  if (caseOf) return Number(caseOf[1])
+  const multi = packSize.match(/^(\d+) x /)
+  if (multi) return Number(multi[1])
+  const dozen = packSize.match(/^(\d+) dozen/)
+  if (dozen) return Number(dozen[1]) * 12
+  return 1
+}
+
+// ---------- Variance levels and the colors that go with them ----------
+
+export type VarianceLevel = 'notCounted' | 'match' | 'over' | 'noise' | 'short'
+
+export function varianceLevel(counted: number | undefined | null, expected: number): VarianceLevel {
+  if (counted === undefined || counted === null) return 'notCounted'
+  const diff = counted - expected
+  if (diff === 0) return 'match'
+  if (diff > 0) return 'over'
+  return (diff / Math.max(expected, 1)) * 100 < -THRESHOLD ? 'short' : 'noise'
+}
+
+// Card background color for each level: green = fine, yellow = small gap, red = act on it, blue = extra stock
+export const levelColor: Record<VarianceLevel, 'default' | 'green' | 'yellow' | 'red' | 'blue'> = {
+  notCounted: 'default', match: 'green', noise: 'yellow', short: 'red', over: 'blue',
+}
+
+// For dashboards: only the most recent count of each item matters
+export function latestCounts(counts: Count[]): Count[] {
+  const latest = new Map<string, Count>()
+  for (const c of counts) {
+    const seen = latest.get(c.item)
+    if (!seen || c.counted_on > seen.counted_on || (c.counted_on === seen.counted_on && c.id > seen.id)) latest.set(c.item, c)
+  }
+  return [...latest.values()]
+}

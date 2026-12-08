@@ -8,15 +8,35 @@ Run it from the project folder:
 """
 
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 from sqlmodel import Session, SQLModel
 
 from app.db import engine
 from app.models import (
-    Category, Corporate, Delivery, Item, Market, Region, StockCount, Store,
-    Vendor, VendorItem,
+    Category, CountForm, CountLineArea, Corporate, Delivery, Item, ItemArea, Market, Region,
+    StockCount, StorageArea, Store, User, Vendor, VendorItem,
 )
+
+# Demo people, one per role, so you can sign in as each and see what they can do
+DEMO_USERS = [
+    # email, name, role, home store (None = corporate admin, sees every store)
+    ("admin@shelfsignal.dev", "Alex Morgan", "admin", None),
+    ("kevin@shelfsignal.dev", "Kevin W.", "manager", "Store 103"),
+    ("maria@shelfsignal.dev", "Maria G.", "crew", "Store 103"),
+    ("priya@shelfsignal.dev", "Priya S.", "manager", "Store 202"),
+    ("luis@shelfsignal.dev", "Luis R.", "crew", "Store 202"),
+]
+
+# Storage locations in a restaurant, in the order a counter walks them,
+# and which categories are kept in each. A category can be in more than one place:
+# buns sit in dry storage AND on the line, fryer oil in dry storage AND at the fryer.
+STORAGE_AREAS = [
+    ("Front Line", ["Bread & Bakery", "Cooking Oils", "Produce", "Sauces & Condiments", "Beverages"]),
+    ("Walk-in Cooler", ["Produce", "Meat & Poultry", "Seafood", "Dairy & Eggs"]),
+    ("Freezer", ["Frozen"]),
+    ("Dry Storage", ["Bread & Bakery", "Cooking Oils", "Dry Goods", "Sauces & Condiments", "Beverages", "Paper & Packaging"]),
+]
 
 random.seed(42)  # same "random" data every time you run it
 engine.echo = False  # keep the terminal quiet
@@ -203,6 +223,15 @@ def seed_catalog(session):
             sku += 1
     session.flush()
 
+    # Storage locations, and which items are kept in each
+    for order, (area_name, categories) in enumerate(STORAGE_AREAS, start=1):
+        area = StorageArea(name=area_name, walk_order=order)
+        session.add(area)
+        session.flush()
+        for category_name in categories:
+            for item in items_by_category[category_name]:
+                session.add(ItemArea(item_id=item.id, area_id=area.id))
+
     supplies = {}  # vendor name -> list of items it sells
     for vendor_name, vendor_type, only_category in VENDORS:
         vendor = Vendor(name=vendor_name, vendor_type=vendor_type)
@@ -230,6 +259,10 @@ def seed_activity(session, stores, supplies):
     """
     today = date.today()
     invoice = 5001
+    areas_of = {}  # item name -> the storage locations it is kept in, in walk order
+    for category, rows in CATALOG.items():
+        for name, _unit, _cost in rows:
+            areas_of[name] = [area for area, categories in STORAGE_AREAS if category in categories]
     vendor_names = list(supplies)
     vendor_weights = [3, 1, 1]  # the broadline vendor delivers most often
 
@@ -260,28 +293,52 @@ def seed_activity(session, stores, supplies):
                 delivered_on=line.delivered_on, reference=line.reference,
             ))
 
-        # Count what was delivered, plus a few extra items from the shelf
-        counted_items = list(delivered)
-        for item in random.sample(supplies["Summit Foodservice"], 4):
-            if item.name not in delivered:
-                counted_items.append(item.name)
-                delivered[item.name] = random.randint(5, 40)
+        # Two count forms per store: a small spot check last week, and a full count today
+        counters = ["Maria G.", "James T.", "Priya S.", "Luis R.", "Ana P.", "Kevin W."]
+        spot_items = random.sample(list(delivered), min(6, len(delivered)))
+        full_items = list(delivered) + [
+            i.name for i in random.sample(supplies["Summit Foodservice"], 4) if i.name not in delivered
+        ]
+        for when, items in [(today - timedelta(days=7), spot_items), (today, full_items)]:
+            # Submitted in the morning, after 15 to 45 minutes of counting
+            submitted = datetime.combine(when, time(14, random.randint(0, 59)), tzinfo=timezone.utc)  # about 6-7 AM Pacific
+            form = CountForm(
+                store_id=store.id, counted_on=when, counted_by=random.choice(counters),
+                started_at=submitted - timedelta(minutes=random.randint(15, 45)), created_at=submitted,
+            )
+            session.add(form)
+            session.flush()
+            for item_name in items:
+                expected = delivered.get(item_name) or random.randint(5, 40)
+                roll = random.random()
+                if roll < 0.15:  # clearly short
+                    counted = max(0, expected - random.randint(2, max(2, expected // 3)))
+                elif roll < 0.25:  # off by one: usually counting noise
+                    counted = expected - 1
+                elif roll < 0.30:  # a little extra on the shelf
+                    counted = expected + random.randint(1, 3)
+                else:
+                    counted = expected
+                line = StockCount(
+                    store_id=store.id, item=item_name, counted_qty=counted, expected_qty=expected,
+                    counted_on=when, uom="case", count_form_id=form.id,
+                )
+                session.add(line)
+                session.flush()
+                # Split the count across the places this item is kept
+                places = areas_of[item_name]
+                left = counted
+                for i, place in enumerate(places):
+                    qty = left if i == len(places) - 1 else random.randint(0, left)
+                    session.add(CountLineArea(count_line_id=line.id, area=place, counted_qty=qty))
+                    left -= qty
 
-        for item_name in counted_items:
-            expected = delivered[item_name]
-            roll = random.random()
-            if roll < 0.15:  # clearly short
-                counted = max(0, expected - random.randint(2, max(2, expected // 3)))
-            elif roll < 0.25:  # off by one: usually counting noise
-                counted = expected - 1
-            elif roll < 0.30:  # a little extra on the shelf
-                counted = expected + random.randint(1, 3)
-            else:
-                counted = expected
-            session.add(StockCount(
-                store_id=store.id, item=item_name, counted_qty=counted,
-                expected_qty=expected, counted_on=today,
-            ))
+
+def seed_users(session, stores):
+    by_name = {s.name: s for s in stores}
+    for email, name, role, store_name in DEMO_USERS:
+        store = by_name.get(store_name) if store_name else None
+        session.add(User(email=email, name=name, role=role, store_id=store.id if store else None))
 
 
 def main():
@@ -295,11 +352,15 @@ def main():
         stores = seed_hierarchy(session)
         supplies = seed_catalog(session)
         seed_activity(session, stores, supplies)
+        seed_users(session, stores)
         session.commit()
 
     print("Done.")
     print(f"  Stores: {len(stores)} in {sum(len(m) for m in REGIONS.values())} markets and {len(REGIONS)} regions")
     print(f"  Items: {sum(len(rows) for rows in CATALOG.values())} in {len(CATALOG)} categories")
+    print(f"  Demo users: {', '.join(f'{n} ({r})' for _, n, r, _ in DEMO_USERS)}")
+    print("  Add yourself for Google sign-in: python -m scripts.add_user you@gmail.com \"Your Name\" admin")
+    print(f"  Storage locations: {', '.join(a for a, _ in STORAGE_AREAS)}")
     for name, _, _ in VENDORS:
         print(f"  {name}: {len(supplies[name])} items")
 

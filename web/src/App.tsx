@@ -10,23 +10,41 @@ import { Text } from '@astryxdesign/core/Text'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Selector } from '@astryxdesign/core/Selector'
-import { getJSON, type CatalogItem, type Location, type StoreEvents } from './api'
-import { THRESHOLD, groupInvoices, isShort } from './analysis'
+import { Button } from '@astryxdesign/core/Button'
+import { SIGNED_OUT_EVENT, getJSON, getToken, setToken, type CatalogItem, type Location, type LoginResult, type StoreEvents, type User } from './api'
+import { Login } from './pages/Login'
+import { THRESHOLD, groupInvoices, isShort, latestCounts } from './analysis'
 import { Overview } from './pages/Overview'
 import { Invoices } from './pages/Invoices'
 import { Counts } from './pages/Counts'
 import { Catalog } from './pages/Catalog'
+import { ShelfOrder } from './pages/ShelfOrder'
 
-type Page = 'overview' | 'invoices' | 'counts' | 'catalog'
+type Page = 'overview' | 'invoices' | 'counts' | 'shelf' | 'catalog'
 
 const PAGES: { id: Page; label: string; icon: string; title: string }[] = [
   { id: 'overview', label: 'Overview', icon: '📊', title: 'Store overview' },
   { id: 'invoices', label: 'Invoices', icon: '🧾', title: 'Invoices' },
   { id: 'counts', label: 'Stock counts', icon: '📋', title: 'Stock counts' },
+  { id: 'shelf', label: 'Shelf order', icon: '🗂️', title: 'Shelf order' },
   { id: 'catalog', label: 'Item catalog', icon: '📦', title: 'Item catalog' },
 ]
 
+const ROLE_LABEL: Record<User['role'], string> = { crew: 'Crew', manager: 'Manager', admin: 'Corporate admin' }
+
 export default function App() {
+  // Who is signed in. Checked once with the API when the app opens.
+  const [user, setUser] = useState<User>()
+  const [authChecked, setAuthChecked] = useState(!getToken())
+  useEffect(() => {
+    if (getToken()) getJSON<User>('/auth/me').then(setUser).catch(() => {}).finally(() => setAuthChecked(true))
+    const signedOut = () => setUser(undefined)
+    window.addEventListener(SIGNED_OUT_EVENT, signedOut)
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, signedOut)
+  }, [])
+  const signIn = (result: LoginResult) => { setToken(result.token); setUser(result.user) }
+  const signOut = () => { setToken(null); setUser(undefined); setLocations([]); setEvents(undefined); setStoreId(undefined) }
+
   const [page, setPage] = useState<Page>('overview')
   const [locations, setLocations] = useState<Location[]>([])
   const [catalog, setCatalog] = useState<CatalogItem[]>([])
@@ -42,40 +60,56 @@ export default function App() {
   const [mode, setMode] = useState<'light' | 'dark' | 'system'>((localStorage.getItem('mode') as 'light' | 'dark' | 'system') ?? 'light')
   useEffect(() => { localStorage.setItem('theme', themeSlug); localStorage.setItem('mode', mode) }, [themeSlug, mode])
 
-  // Load stores and the item catalog once, when the app opens
+  // Load stores and the item catalog once someone is signed in
   useEffect(() => {
+    if (!user) return
     getJSON<Location[]>('/locations').then(setLocations).catch(() => setLoadError('Cannot reach the API. Is it running on port 8000?'))
-    getJSON<CatalogItem[]>('/catalog').then(setCatalog).catch(() => {})
-  }, [])
+    getJSON<CatalogItem[]>('/catalog').then(setCatalog).catch(() => setLoadError('Could not load the item catalog. Open http://localhost:8000/catalog to see why.'))
+  }, [user])
+
+  // Crew and managers work at one store: it's picked for them. Admins pick any store.
+  const isAdmin = user?.role === 'admin'
+  const home = !isAdmin ? locations[0] : undefined
+  const activeStoreId = home ? String(home.store_id) : storeId
 
   // Reload a store's invoices and counts (when picked, and after saving)
   const loadEvents = (id: string) => getJSON<StoreEvents>(`/stores/${id}/events`).then(setEvents)
 
   useEffect(() => {
-    if (storeId) loadEvents(storeId)
-  }, [storeId])
+    if (activeStoreId) loadEvents(activeStoreId)
+  }, [activeStoreId])
 
   const handleSaved = (text: string) => {
     setMessage(text)
-    if (storeId) loadEvents(storeId)
+    if (activeStoreId) loadEvents(activeStoreId)
   }
 
   const regions = [...new Set(locations.map((l) => l.region))]
   const markets = [...new Set(locations.filter((l) => l.region === region).map((l) => l.market))]
   const stores = locations.filter((l) => l.market === market)
-  const picked = locations.find((l) => String(l.store_id) === storeId)
+  const picked = locations.find((l) => String(l.store_id) === activeStoreId)
   const current = PAGES.find((p) => p.id === page)!
+  // Crew don't see the shelf order page; only managers and admins can change it
+  const visiblePages = PAGES.filter((p) => p.id !== 'shelf' || user?.role !== 'crew')
 
   // Little counters next to the menu items
   const dupInvoices = events ? groupInvoices(events.deliveries).filter((i) => i.hasDuplicate).length : 0
-  const shortItems = events ? events.counts.filter(isShort).length : 0
-  const counters: Record<Page, number> = { overview: dupInvoices + shortItems, invoices: dupInvoices, counts: shortItems, catalog: 0 }
+  const shortItems = events ? latestCounts(events.counts).filter(isShort).length : 0
+  const counters: Record<Page, number> = { overview: dupInvoices + shortItems, invoices: dupInvoices, counts: shortItems, shelf: 0, catalog: 0 }
 
   const sideNav = (
     <SideNav
       header={<SideNavHeading heading="ShelfSignal" subheading="Inventory signals" icon={<span style={{ fontSize: 22 }}>📦</span>} />}
       footer={
         <VStack gap={3} padding={2}>
+          {user && (
+            <VStack gap={1}>
+              <Text weight="semibold">{user.name}</Text>
+              <Text type="supporting" color="secondary">{ROLE_LABEL[user.role]} · {user.store_name ?? 'All stores'}</Text>
+              <Text type="supporting" color="secondary">{user.email}</Text>
+              <Button label="Sign out" variant="ghost" size="sm" onClick={signOut} />
+            </VStack>
+          )}
           <Selector
             label="Theme"
             options={Object.keys(themes).map((slug) => ({ value: slug, label: slug[0].toUpperCase() + slug.slice(1) }))}
@@ -92,7 +126,7 @@ export default function App() {
       }
     >
       <SideNavSection title="Store">
-        {PAGES.map((p) => (
+        {visiblePages.map((p) => (
           <SideNavItem
             key={p.id}
             label={p.label}
@@ -106,6 +140,15 @@ export default function App() {
       </SideNavSection>
     </SideNav>
   )
+
+  if (!authChecked) return null
+  if (!user) {
+    return (
+      <Theme theme={themes[themeSlug]} mode={mode}>
+        <Login onSignedIn={signIn} />
+      </Theme>
+    )
+  }
 
   return (
     <Theme theme={themes[themeSlug]} mode={mode}>
@@ -128,7 +171,7 @@ export default function App() {
             </VStack>
           </HStack>
 
-          <HStack gap={4} wrap="wrap">
+          {isAdmin && <HStack gap={4} wrap="wrap">
             <Selector label="Region" options={regions} value={region} size="lg" width={240}
               onChange={(v) => { setRegion(v ?? undefined); setMarket(undefined); setStoreId(undefined); setEvents(undefined) }} />
             <Selector label="Market" options={markets} value={market} size="lg" width={240} isDisabled={!region}
@@ -136,7 +179,7 @@ export default function App() {
             <Selector label="Store" size="lg" width={300} isDisabled={!market} value={storeId}
               options={stores.map((l) => ({ value: String(l.store_id), label: `${l.store} · ${l.city}` }))}
               onChange={(v) => { setStoreId(v ?? undefined); setMessage(undefined) }} />
-          </HStack>
+          </HStack>}
         </VStack>
 
         {loadError && <Banner status="error" title={loadError} />}
@@ -151,8 +194,10 @@ export default function App() {
           <Overview events={events} />
         ) : page === 'invoices' ? (
           <Invoices storeId={picked.store_id} events={events} catalog={catalog} onSaved={handleSaved} />
+        ) : page === 'shelf' ? (
+          <ShelfOrder storeId={picked.store_id} catalog={catalog} />
         ) : (
-          <Counts storeId={picked.store_id} events={events} catalog={catalog} onSaved={handleSaved} />
+          <Counts storeId={picked.store_id} events={events} catalog={catalog} user={user!} onSaved={handleSaved} />
         )}
 
         <Text color="secondary">Shortages are flagged when a count is more than {THRESHOLD}% below expected.</Text>

@@ -59,6 +59,15 @@ export function Catalog({ catalog }: { catalog: CatalogItem[] }) {
           { key: 'category', header: 'Category', sortable: true },
           { key: 'unit', header: 'Pack size', sortable: true },
           {
+            key: 'locations',
+            header: 'Stored in',
+            renderCell: (i) => (
+              <HStack gap={1} wrap="wrap">
+                {i.locations.map((l) => <Badge key={l} label={`📍 ${l}`} variant="neutral" />)}
+              </HStack>
+            ),
+          },
+          {
             key: 'vendors',
             header: 'Sold by',
             renderCell: (i) => (

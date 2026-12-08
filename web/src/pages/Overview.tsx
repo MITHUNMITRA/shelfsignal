@@ -4,7 +4,7 @@ import { Text } from '@astryxdesign/core/Text'
 import { Card } from '@astryxdesign/core/Card'
 import { Banner } from '@astryxdesign/core/Banner'
 import type { StoreEvents } from '../api'
-import { duplicateLines, gap, gapPct, groupInvoices, isShort } from '../analysis'
+import { duplicateLines, gap, gapPct, groupInvoices, isShort, latestCounts } from '../analysis'
 
 function Metric({ label, value, hint }: { label: string; value: number; hint: string }) {
   return (
@@ -22,7 +22,8 @@ export function Overview({ events }: { events: StoreEvents }) {
   const invoices = groupInvoices(events.deliveries)
   const dupInvoices = invoices.filter((inv) => inv.hasDuplicate)
   const dupLineCount = duplicateLines(events.deliveries).size
-  const short = events.counts.filter(isShort)
+  const latest = latestCounts(events.counts) // only the most recent count of each item
+  const short = latest.filter(isShort)
   const unitsMissing = short.reduce((total, c) => total - gap(c), 0)
 
   return (
@@ -30,7 +31,7 @@ export function Overview({ events }: { events: StoreEvents }) {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 20 }}>
         <Metric label="Invoices" value={invoices.length} hint={`${events.deliveries.length} lines received`} />
         <Metric label="Duplicate invoices" value={dupInvoices.length} hint={`${dupLineCount} line(s) logged twice`} />
-        <Metric label="Items short" value={short.length} hint={`of ${events.counts.length} items counted`} />
+        <Metric label="Items short" value={short.length} hint={`of ${latest.length} items in the latest counts`} />
         <Metric label="Units missing" value={unitsMissing} hint="across short items" />
       </div>
 
@@ -52,7 +53,7 @@ export function Overview({ events }: { events: StoreEvents }) {
             key={c.id}
             status="warning"
             title={`${c.item} is short by ${-gap(c)}`}
-            description={`Counted ${c.counted_qty}, expected ${c.expected_qty} (${gapPct(c).toFixed(1)}%) on ${c.counted_on}.`}
+            description={`Counted ${c.counted_qty}, expected ${c.expected_qty} ${c.uom === 'each' ? 'each' : 'cases'} (${gapPct(c).toFixed(1)}%) on ${c.counted_on}.`}
           />
         ))}
       </VStack>
