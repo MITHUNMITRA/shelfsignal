@@ -52,9 +52,38 @@ export function loadDraft(storeId: number): Draft | undefined {
 export const clearDraft = (storeId: number) => localStorage.removeItem(draftKey(storeId))
 
 
-// "11:05 PM" in the person's own time zone
-export const clock = (iso: string | null | undefined) =>
-  iso ? new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+// "11:05 PM" in the store's time zone when given (count windows go by the store's clock), else the person's own
+export const clock = (iso: string | null | undefined, timeZone?: string) =>
+  iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone }) : ''
 // Minutes between two times, e.g. "22 min"
 export const took = (from: string | null | undefined, to: string | null | undefined) =>
   from && to ? `${Math.max(1, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 60000))} min` : ''
+
+// "2026-12-08" -> "Tue, Dec 8" (read as a local date, not UTC)
+export const shortDate = (d: string) => new Date(`${d}T00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+
+export const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+
+// Cases + loose units typed by a person -> one quantity to save.
+// Whole cases stay in cases; anything with loose units is saved as single units ("each").
+export function toQty(cases: number | undefined, each: number | undefined, perCase: number): { qty: number; uom: 'case' | 'each' } | undefined {
+  const c = cases ?? 0
+  const e = each ?? 0
+  if (c + e === 0) return undefined
+  return e > 0 && perCase > 1 ? { qty: c * perCase + e, uom: 'each' } : { qty: c, uom: 'case' }
+}
+
+// "3 cases", "1 case + 12 each", "40 each"
+export function qtyText(qty: number, uom: string, perCase: number) {
+  const cases = (n: number) => `${n} ${n === 1 ? 'case' : 'cases'}`
+  if (uom !== 'each' || perCase <= 1) return cases(qty)
+  const full = Math.floor(qty / perCase)
+  const loose = qty % perCase
+  return full && loose ? `${cases(full)} + ${loose} each` : full ? cases(full) : `${loose} each`
+}
+
+// Value of a quantity at the cheapest case price
+export const valueOf = (qty: number, uom: string, caseCost: number, perCase: number) =>
+  uom === 'each' ? (qty * caseCost) / Math.max(perCase, 1) : qty * caseCost
+
+export const money2 = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })

@@ -16,6 +16,7 @@ import { DateInput } from '@astryxdesign/core/DateInput'
 import { postJSON, today, type CatalogItem, type StoreEvents } from '../api'
 import { duplicateLines, groupInvoices, invoiceStatus, lineKey, type Invoice } from '../analysis'
 import { Status } from '../status'
+import { Panel } from './Stat'
 
 type Props = {
   storeId: number
@@ -76,32 +77,34 @@ export function Invoices({ storeId, events, catalog, onSaved }: Props) {
         <Button label="＋ Receive invoice" variant="primary" size="lg" onClick={() => setIsReceiving(true)} />
       </HStack>
 
-      <Table
-        data={sortedData}
-        idKey="reference"
-        hasHover
-        density="spacious"
-        plugins={{ sort: sortPlugin }}
-        columns={[
-          {
-            key: 'reference',
-            header: 'Invoice',
-            sortable: true,
-            renderCell: (inv) => <Button label={`${inv.reference} ›`} variant="ghost" onClick={() => setOpened(inv)} />,
-          },
-          { key: 'vendor', header: 'Vendor', sortable: true },
-          { key: 'delivered_on', header: 'Delivered', sortable: true },
-          { key: 'items', header: 'Items', renderCell: (inv) => <Text color="secondary">{inv.items}</Text> },
-          { key: 'lineCount', header: 'Lines', align: 'end', sortable: true },
-          { key: 'units', header: 'Units', align: 'end', sortable: true },
-          {
-            key: 'status',
-            header: 'Status',
-            sortable: true,
-            renderCell: (inv) => <Status {...invoiceStatus(inv.hasDuplicate)} />,
-          },
-        ]}
-      />
+      <Panel>
+        <Table
+          data={sortedData}
+          idKey="reference"
+          hasHover
+          density="spacious"
+          plugins={{ sort: sortPlugin }}
+          columns={[
+            {
+              key: 'reference',
+              header: 'Invoice',
+              sortable: true,
+              renderCell: (inv) => <Button label={`${inv.reference} ›`} variant="ghost" onClick={() => setOpened(inv)} />,
+            },
+            { key: 'vendor', header: 'Vendor', sortable: true },
+            { key: 'delivered_on', header: 'Delivered', sortable: true },
+            { key: 'items', header: 'Items', renderCell: (inv) => <Text color="secondary">{inv.items}</Text> },
+            { key: 'lineCount', header: 'Lines', align: 'end', sortable: true },
+            { key: 'units', header: 'Units', align: 'end', sortable: true },
+            {
+              key: 'status',
+              header: 'Status',
+              sortable: true,
+              renderCell: (inv) => <Status {...invoiceStatus(inv.hasDuplicate)} />,
+            },
+          ]}
+        />
+      </Panel>
 
       {/* Open one invoice: a side panel with its lines */}
       <Drawer isOpen={opened !== undefined} onOpenChange={(open) => !open && setOpened(undefined)} label="Invoice" width={600} padding={6}>
@@ -115,20 +118,22 @@ export function Invoices({ storeId, events, catalog, onSaved }: Props) {
             {opened.hasDuplicate && (
               <Banner status="error" title="Duplicate line on this invoice" description="A line below was logged twice. Don't pay it twice." />
             )}
-            <Table
-              data={opened.lines}
-              idKey="id"
-              density="spacious"
-              columns={[
-                { key: 'item', header: 'Item' },
-                { key: 'quantity', header: 'Qty', align: 'end' },
-                {
-                  key: 'status',
-                  header: 'Status',
-                  renderCell: (d) => (dups.has(lineKey(d)) ? <Status variant="error" label="Entered twice" /> : <Status variant="success" label="Received" />),
-                },
-              ]}
-            />
+            <Panel>
+              <Table
+                data={opened.lines}
+                idKey="id"
+                density="spacious"
+                columns={[
+                  { key: 'item', header: 'Item' },
+                  { key: 'quantity', header: 'Qty', align: 'end' },
+                  {
+                    key: 'status',
+                    header: 'Status',
+                    renderCell: (d) => (dups.has(lineKey(d)) ? <Status variant="error" label="Entered twice" /> : <Status variant="success" label="Received" />),
+                  },
+                ]}
+              />
+            </Panel>
             <Text type="large">{opened.lines.length} lines · {opened.units} cases in total</Text>
           </VStack>
         )}

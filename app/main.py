@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import Depends, FastAPI, HTTPException
 from sqlmodel import Session, select
@@ -8,8 +9,11 @@ from app.models import (Store, StoreCreate, StoreRead, Delivery, DeliveryCreate,
     Category, Item, Vendor, VendorItem, CatalogItem,
     CountForm, CountFormCreate, CountFormRead, CountLineRead, CountLineArea, AreaQty,
     StorageArea, ItemArea, ShelfPosition, ShelfOrder,
-    User, UserRead, LoginResult, DevLogin, GoogleLogin, AuthConfig)
-from app import auth
+    User, UserRead, LoginResult, DevLogin, GoogleLogin, AuthConfig, ItemFlags, CountSchedule)
+from app import auth, shifts
+from app.movements import router as movements_router
+from app.ordering import router as ordering_router
+from app.balances import router as balances_router
 from app.auth import current_user, require_manager, require_store
 
 @asynccontextmanager
@@ -20,9 +24,12 @@ async def lifespan(app):
 app = FastAPI(
     title="ShelfSignal API",
     description="Catches inventory and delivery anomalies across store locations.",
-    version="0.5.0",
+    version="0.8.0",
     lifespan=lifespan,
 )
+app.include_router(movements_router)
+app.include_router(ordering_router)
+app.include_router(balances_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -170,9 +177,29 @@ def list_catalog(session: Session = Depends(get_session), user: User = Depends(c
             category=category.name, vendors=sorted(vendors_by_item.get(item.id, [])),
             case_cost=round(cost_by_item.get(item.id, 0), 2),
             locations=areas_by_item.get(item.id, []),
+            countable=item.countable, wastable=item.wastable, transferable=item.transferable,
         )
         for item, category in items
     ]
+
+
+@app.patch("/items/{item_id}/flags", response_model=ItemFlags, responses={404: {"description": "Item not found"}})
+def set_item_flags(item_id: int, flags: ItemFlags, session: Session = Depends(get_session), user: User = Depends(current_user)):
+    """Turn countable / wastable / transferable on or off for one item (corporate admins only)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only a corporate admin can change the item catalog")
+    item = session.get(Item, item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+    for name, value in flags.model_dump(exclude_none=True).items():
+        setattr(item, name, value)
+    session.add(item); session.commit(); session.refresh(item)
+    return ItemFlags(countable=item.countable, wastable=item.wastable, transferable=item.transferable)
+
+
+def items_where(session: Session, names: list[str], flag: str) -> list[str]:
+    """Of these item names, the catalog items that have this flag turned off."""
+    return list(session.exec(select(Item.name).where(Item.name.in_(names), getattr(Item, flag) == False)).all())  # noqa: E712
 
 
 # ---------- Count forms: one form per walk of the shelves, with its lines inside ----------
@@ -190,19 +217,24 @@ def form_with_lines(session: Session, form: CountForm) -> CountFormRead:
             breakdown.setdefault(part.count_line_id, []).append(AreaQty(area=part.area, counted_qty=part.counted_qty))
     return CountFormRead(
         id=form.id, store_id=form.store_id, counted_on=form.counted_on, counted_by=form.counted_by,
-        started_at=form.started_at, created_at=form.created_at,
+        started_at=form.started_at, created_at=form.created_at, shift=form.shift,
         lines=[CountLineRead(**l.model_dump(), areas=breakdown.get(l.id, [])) for l in lines],
     )
 
 
 @app.post("/count-forms", response_model=CountFormRead, status_code=201, responses=STORE_NOT_FOUND)
 def create_count_form(form_in: CountFormCreate, session: Session = Depends(get_session), user: User = Depends(current_user)):
-    get_store_or_404(session, form_in.store_id)
+    store = get_store_or_404(session, form_in.store_id)
     require_store(user, form_in.store_id)
+    not_countable = items_where(session, [l.item for l in form_in.lines], "countable")
+    if not_countable:
+        raise HTTPException(status_code=422, detail=f"Not countable: {', '.join(not_countable)}")
+    submitted = datetime.now(timezone.utc)
     form = CountForm(
         store_id=form_in.store_id, counted_on=form_in.counted_on,
         counted_by=user.name, user_id=user.id,  # taken from the sign-in, so it can't be typed wrong or faked
-        started_at=form_in.started_at,
+        started_at=form_in.started_at, created_at=submitted,
+        shift=shifts.shift_at(submitted, store.time_zone),  # the count window it landed in, by the store's clock
     )
     session.add(form)
     session.flush()  # gives the form its id, so the lines can point to it
@@ -229,6 +261,17 @@ def list_count_forms(store_id: int, session: Session = Depends(get_session), use
         .order_by(CountForm.counted_on.desc(), CountForm.id.desc())
     ).all()
     return [form_with_lines(session, f) for f in forms]
+
+
+@app.get("/stores/{store_id}/count-schedule", response_model=CountSchedule, responses=STORE_NOT_FOUND)
+def count_schedule(store_id: int, days: int = 14, session: Session = Depends(get_session), user: User = Depends(current_user)):
+    """The last few days, window by window: counted, missed, open now, or still to come."""
+    store = get_store_or_404(session, store_id)
+    require_store(user, store_id)
+    days = max(1, min(days, 90))
+    since = datetime.now(timezone.utc) - timedelta(days=days + 1)
+    forms = session.exec(select(CountForm).where(CountForm.store_id == store_id, CountForm.created_at >= since)).all()
+    return shifts.schedule(forms, store.time_zone, days)
 
 
 @app.get("/storage-areas", response_model=list[str])
