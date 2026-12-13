@@ -102,11 +102,12 @@ export function Catalog({ catalog, canEdit, onChanged }: Props) {
           plugins={{ sort: sortPlugin, pagination: pagePlugin }}
           columns={[
             {
-              key: 'name', header: 'Item', sortable: true, width: proportional(1.6),
+              key: 'name', header: 'Item', sortable: true, width: proportional(1.9),
               renderCell: (i) => (
                 <VStack gap={0}>
                   <Text weight="semibold">{i.name}</Text>
                   <Text type="supporting" color="secondary">{i.sku} · {i.unit}</Text>
+                  {i.vendors.length > 0 && <Text type="supporting" color="secondary">Sold by {i.vendors.join(', ')}</Text>}
                 </VStack>
               ),
             },
@@ -138,10 +139,6 @@ export function Catalog({ catalog, canEdit, onChanged }: Props) {
                 <Badge label={i[f.key] ? 'Yes' : 'No'} variant={i[f.key] ? 'green' : 'neutral'} />
               ),
             })),
-            {
-              key: 'vendors', header: 'Sold by', width: proportional(1.1),
-              renderCell: (i) => <Text type="supporting">{i.vendors.join(', ')}</Text>,
-            },
           ]}
         />
       </Panel>

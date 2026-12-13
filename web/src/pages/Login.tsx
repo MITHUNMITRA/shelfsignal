@@ -75,12 +75,12 @@ export function Login({ onSignedIn }: { onSignedIn: (result: LoginResult) => voi
     postJSON<LoginResult>('/auth/dev-login', { email }).then(onSignedIn).catch((e) => setError(e.message))
 
   return (
-    <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24 }}>
-      <Card padding={8} style={{ width: 'min(560px, 100%)' }}>
+    <div className="ss-login">
+      <Card padding={8} style={{ width: 'min(560px, 100%)' }} className="ss-login-card">
         <VStack gap={5}>
           <VStack gap={1}>
             <Heading level={1}>📦 ShelfSignal</Heading>
-            <Text type="large" color="secondary">Sign in to count stock and check invoices.</Text>
+            <Text type="large" color="secondary">Inventory control for multi-unit restaurants. Sign in to get started.</Text>
           </VStack>
 
           {error && <Banner status="error" title={error} />}
@@ -91,7 +91,7 @@ export function Login({ onSignedIn }: { onSignedIn: (result: LoginResult) => voi
             {config?.google_client_id ? (
               <div ref={googleButton} />
             ) : (
-              <Text color="secondary">Google sign-in is not set up yet. Add GOOGLE_CLIENT_ID to the API's .env file to turn it on.</Text>
+              <Text color="secondary">Google sign-in isn't turned on for this server yet. Use a demo account below.</Text>
             )}
           </VStack>
 

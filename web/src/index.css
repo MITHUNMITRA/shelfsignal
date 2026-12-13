@@ -12,15 +12,15 @@ html {
   --color-accent: light-dark(#1f5eff, #7aa2ff);
   --color-text-accent: light-dark(#1f5eff, #7aa2ff);
   --color-icon-accent: light-dark(#1f5eff, #7aa2ff);
-  --color-accent-muted: light-dark(#dbe6ff, #23345e);
+  --color-accent-muted: light-dark(#dbe6ff, #233b7a);
   --color-on-accent: #ffffff;
 
-  --color-background-body: light-dark(#eef2f9, #0c1018);
-  --color-background-surface: light-dark(#ffffff, #141a26);
-  --color-background-card: light-dark(#ffffff, #171e2c);
-  --color-background-popover: light-dark(#ffffff, #171e2c);
-  --color-background-muted: light-dark(#f3f6fb, #1b2233);
-  --color-border: light-dark(#e2e8f2, #263046);
+  --color-background-body: light-dark(#eef2f9, #0a1230);
+  --color-background-surface: light-dark(#ffffff, #0f1a3d);
+  --color-background-card: light-dark(#ffffff, #13204a);
+  --color-background-popover: light-dark(#ffffff, #13204a);
+  --color-background-muted: light-dark(#f3f6fb, #17254f);
+  --color-border: light-dark(#e2e8f2, #24346a);
 
   --color-background-yellow: light-dark(#fff3cf, #3f3418);
   --color-background-red: light-dark(#ffe2de, #4e2624);
@@ -42,8 +42,8 @@ html {
   padding: 22px 26px;
   background:
     radial-gradient(1200px 200px at 0% 0%, light-dark(rgb(31 94 255 / 10%), rgb(122 162 255 / 12%)), transparent 70%),
-    linear-gradient(120deg, light-dark(#ffffff, #151c2a), light-dark(#f6f9ff, #121826));
-  border: 1px solid light-dark(#dfe6f3, #263046);
+    linear-gradient(120deg, light-dark(#ffffff, #111c42), light-dark(#f6f9ff, #0f1a3d));
+  border: 1px solid light-dark(#dfe6f3, #24346a);
   border-left: 5px solid light-dark(#1f5eff, #7aa2ff);
   box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 40%)), 0 8px 24px light-dark(rgb(31 60 140 / 8%), rgb(0 0 0 / 35%));
 }
@@ -55,8 +55,8 @@ html {
   box-sizing: border-box;
   border-radius: 16px;
   padding: 18px 20px 16px;
-  background: light-dark(#ffffff, #171e2c);
-  border: 1px solid light-dark(#e2e8f2, #263046);
+  background: light-dark(#ffffff, #13204a);
+  border: 1px solid light-dark(#e2e8f2, #24346a);
   box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 40%)), 0 6px 18px light-dark(rgb(31 60 140 / 6%), rgb(0 0 0 / 30%));
   overflow: hidden;
 }
@@ -78,8 +78,8 @@ html {
 .ss-panel {
   border-radius: 18px;
   padding: 22px 24px;
-  background: light-dark(#ffffff, #151c29);
-  border: 1px solid light-dark(#e2e8f2, #263046);
+  background: light-dark(#ffffff, #111c42);
+  border: 1px solid light-dark(#e2e8f2, #24346a);
   box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 40%)), 0 6px 18px light-dark(rgb(31 60 140 / 6%), rgb(0 0 0 / 30%));
 }
 .ss-panel-table { padding: 6px 10px; overflow-x: auto; }
@@ -92,6 +92,42 @@ html {
 
 /* Signed-in person at the bottom of the menu */
 .ss-user { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px;
-  background: light-dark(#ffffff, #171e2c); border: 1px solid light-dark(#e2e8f2, #263046); }
+  background: light-dark(#ffffff, #13204a); border: 1px solid light-dark(#e2e8f2, #24346a); }
 .ss-avatar { width: 34px; height: 34px; flex-shrink: 0; border-radius: 50%; display: grid; place-items: center;
   font-weight: 700; font-size: 14px; color: #fff; background: linear-gradient(135deg, #1f5eff, #7a5cff); }
+
+/* ---------- Premium frame ----------
+   A deep navy menu on the left, and a softly tinted backdrop behind the pages,
+   so the white panels and cards stand out instead of sitting on flat grey. */
+.ss-nav-theme { height: 100%; }
+.astryx-layout-panel:has(.astryx-side-nav) {
+  background: linear-gradient(180deg, #0b1533 0%, #0f1f4d 60%, #13245a 100%);
+  border-right: 1px solid #1c2c5e;
+}
+.astryx-layout-panel .astryx-side-nav { background: transparent; }
+.astryx-layout-content {
+  background:
+    radial-gradient(900px 420px at 10% -10%, light-dark(rgb(31 94 255 / 11%), rgb(122 162 255 / 10%)), transparent 70%),
+    radial-gradient(800px 380px at 100% 0%, light-dark(rgb(122 92 255 / 9%), rgb(122 92 255 / 10%)), transparent 70%),
+    linear-gradient(180deg, light-dark(#f3f6fc, #0a1230), light-dark(#eaeff8, #0a1230));
+}
+/* Menu brand and the signed-in person, on navy */
+.ss-user { background: rgb(255 255 255 / 6%); border-color: rgb(255 255 255 / 12%); }
+.ss-avatar { box-shadow: 0 0 0 2px rgb(255 255 255 / 18%); }
+/* The page you're on: a bright pill with a glow, so it's obvious at a glance */
+.astryx-side-nav .astryx-side-nav-item[aria-current="page"] {
+  background: linear-gradient(90deg, rgb(31 94 255 / 55%), rgb(122 92 255 / 35%));
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%), 0 6px 18px rgb(31 94 255 / 30%);
+  color: #ffffff;
+}
+.astryx-side-nav .astryx-side-nav-item:not([aria-current="page"]):hover { background: rgb(255 255 255 / 7%); }
+
+/* Sign-in: the card floats on the same navy as the menu */
+.ss-login {
+  min-height: 100dvh; display: grid; place-items: center; padding: 24px;
+  background:
+    radial-gradient(900px 500px at 15% 10%, rgb(31 94 255 / 35%), transparent 65%),
+    radial-gradient(800px 500px at 90% 90%, rgb(122 92 255 / 30%), transparent 65%),
+    linear-gradient(160deg, #0b1533, #13245a);
+}
+.ss-login-card { box-shadow: 0 24px 60px rgb(3 10 40 / 45%); border: 1px solid rgb(255 255 255 / 30%); }

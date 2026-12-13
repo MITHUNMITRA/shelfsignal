@@ -194,14 +194,16 @@ export default function App() {
 
   return (
     <Theme theme={themes[themeSlug]} mode={mode}>
-    <AppShell sideNav={sideNav} variant="wash">
+    <AppShell sideNav={<Theme theme={themes[themeSlug]} mode="dark"><div className="ss-nav-theme">{sideNav}</div></Theme>} variant="wash">
       <VStack gap={6} padding={8} width="100%" maxWidth={1400} style={{ margin: '0 auto' }}>
         {/* Page header with the Region -> Market -> Store picker */}
         <div className="ss-hero"><VStack gap={4}>
           <HStack gap={3} vAlign="center" justify="between" wrap="wrap">
             <VStack gap={1}>
               <Heading level={1}>{current.title}</Heading>
-              {picked ? (
+              {page === 'catalog' ? (
+                <Text type="large" color="secondary">Every item, its cost, and where it can be used. Shared by all stores.</Text>
+              ) : picked ? (
                 <HStack gap={2} vAlign="center">
                   <Text type="large">{picked.store} · {picked.city}</Text>
                   <Badge label={picked.market} variant="blue" />
@@ -213,7 +215,7 @@ export default function App() {
             </VStack>
           </HStack>
 
-          {picksStore && <HStack gap={4} wrap="wrap">
+          {picksStore && page !== 'catalog' && <HStack gap={4} wrap="wrap">
             {regions.length > 1 && <Selector label="Region" options={regions} value={regionNow} size="lg" width={240}
               onChange={(v) => { setRegion(v ?? undefined); setMarket(undefined); setStoreId(undefined); setEvents(undefined) }} />}
             {(regions.length > 1 || markets.length > 1) && <Selector label="Market" options={markets} value={marketNow} size="lg" width={240} isDisabled={!regionNow}
