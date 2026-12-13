@@ -14,6 +14,7 @@ from app import auth, shifts
 from app.movements import router as movements_router
 from app.ordering import router as ordering_router
 from app.balances import router as balances_router
+from app.costs import Prices
 from app.auth import current_user, require_manager, require_store
 
 @asynccontextmanager
@@ -24,7 +25,7 @@ async def lifespan(app):
 app = FastAPI(
     title="ShelfSignal API",
     description="Catches inventory and delivery anomalies across store locations.",
-    version="0.8.0",
+    version="0.9.0",
     lifespan=lifespan,
 )
 app.include_router(movements_router)
@@ -106,24 +107,29 @@ def create_store(store: StoreCreate, session: Session = Depends(get_session), us
 
 @app.get("/stores", response_model=list[StoreRead])
 def list_stores(session: Session = Depends(get_session), user: User = Depends(current_user)):
-    return session.exec(select(Store)).all()
+    query = select(Store).join(Market, Store.market_id == Market.id, isouter=True)
+    scope = auth.store_filter(user)
+    return session.exec(query if scope is None else query.where(scope)).all()
 
 @app.get("/locations", response_model=list[StoreLocation])
 def list_locations(session: Session = Depends(get_session), user: User = Depends(current_user)):
     query = select(Store, Market, Region).join(Market, Store.market_id == Market.id).join(Region, Market.region_id == Region.id)
-    if user.role != "admin":
-        query = query.where(Store.id == user.store_id)  # crew and managers only see their own store
+    scope = auth.store_filter(user)  # only the stores this person may see
+    if scope is not None:
+        query = query.where(scope)
     rows = session.exec(query.order_by(Region.name, Market.name, Store.name)).all()
     return [StoreLocation(store_id=s.id, store=s.name, city=s.city, market=m.name, region=r.name) for s, m, r in rows]
 
 @app.get("/stores/{store_id}", response_model=StoreRead, responses=STORE_NOT_FOUND)
 def get_store(store_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
-    return get_store_or_404(session, store_id)
+    store = get_store_or_404(session, store_id)
+    require_store(user, store_id, session)
+    return store
 
 @app.post("/deliveries", response_model=DeliveryRead, status_code=201, responses=STORE_NOT_FOUND)
 def create_delivery(delivery: DeliveryCreate, session: Session = Depends(get_session), user: User = Depends(current_user)):
     get_store_or_404(session, delivery.store_id)
-    require_store(user, delivery.store_id)
+    require_store(user, delivery.store_id, session)
     d = Delivery.model_validate(delivery)
     session.add(d); session.commit(); session.refresh(d)
     return d
@@ -131,7 +137,7 @@ def create_delivery(delivery: DeliveryCreate, session: Session = Depends(get_ses
 @app.post("/counts", response_model=CountRead, status_code=201, responses=STORE_NOT_FOUND)
 def create_count(count: CountCreate, session: Session = Depends(get_session), user: User = Depends(current_user)):
     get_store_or_404(session, count.store_id)
-    require_store(user, count.store_id)
+    require_store(user, count.store_id, session)
     c = StockCount.model_validate(count)
     session.add(c); session.commit(); session.refresh(c)
     return c
@@ -139,7 +145,7 @@ def create_count(count: CountCreate, session: Session = Depends(get_session), us
 @app.get("/stores/{store_id}/events", response_model=StoreEvents, responses=STORE_NOT_FOUND)
 def store_events(store_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
     store = get_store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     deliveries = session.exec(select(Delivery).where(Delivery.store_id == store_id).order_by(Delivery.delivered_on)).all()
     counts = session.exec(select(StockCount).where(StockCount.store_id == store_id).order_by(StockCount.counted_on)).all()
     return {"store": store, "deliveries": deliveries, "counts": counts}
@@ -157,10 +163,9 @@ def list_catalog(session: Session = Depends(get_session), user: User = Depends(c
     ).all()
 
     vendors_by_item: dict[int, list[str]] = {}
-    cost_by_item: dict[int, float] = {}  # cheapest case price, used to put a dollar value on shortages
-    for item_id, vendor_name, case_cost in sells:
+    for item_id, vendor_name, _ in sells:
         vendors_by_item.setdefault(item_id, []).append(vendor_name)
-        cost_by_item[item_id] = min(case_cost, cost_by_item.get(item_id, case_cost))
+    prices = Prices(session)  # last invoice price, else cheapest vendor price, else no cost
 
     # Where each item is stored, in the order a counter walks the restaurant
     stored = session.exec(
@@ -175,7 +180,8 @@ def list_catalog(session: Session = Depends(get_session), user: User = Depends(c
         CatalogItem(
             item_id=item.id, sku=item.sku, name=item.name, unit=item.unit,
             category=category.name, vendors=sorted(vendors_by_item.get(item.id, [])),
-            case_cost=round(cost_by_item.get(item.id, 0), 2),
+            case_cost=round(prices.case_cost[item.name], 2) if prices.has_cost(item.name) else None,
+            cost_source=prices.source.get(item.name),
             locations=areas_by_item.get(item.id, []),
             countable=item.countable, wastable=item.wastable, transferable=item.transferable,
         )
@@ -225,7 +231,7 @@ def form_with_lines(session: Session, form: CountForm) -> CountFormRead:
 @app.post("/count-forms", response_model=CountFormRead, status_code=201, responses=STORE_NOT_FOUND)
 def create_count_form(form_in: CountFormCreate, session: Session = Depends(get_session), user: User = Depends(current_user)):
     store = get_store_or_404(session, form_in.store_id)
-    require_store(user, form_in.store_id)
+    require_store(user, form_in.store_id, session)
     not_countable = items_where(session, [l.item for l in form_in.lines], "countable")
     if not_countable:
         raise HTTPException(status_code=422, detail=f"Not countable: {', '.join(not_countable)}")
@@ -255,7 +261,7 @@ def create_count_form(form_in: CountFormCreate, session: Session = Depends(get_s
 @app.get("/stores/{store_id}/count-forms", response_model=list[CountFormRead], responses=STORE_NOT_FOUND)
 def list_count_forms(store_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
     get_store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     forms = session.exec(
         select(CountForm).where(CountForm.store_id == store_id)
         .order_by(CountForm.counted_on.desc(), CountForm.id.desc())
@@ -267,7 +273,7 @@ def list_count_forms(store_id: int, session: Session = Depends(get_session), use
 def count_schedule(store_id: int, days: int = 14, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """The last few days, window by window: counted, missed, open now, or still to come."""
     store = get_store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     days = max(1, min(days, 90))
     since = datetime.now(timezone.utc) - timedelta(days=days + 1)
     forms = session.exec(select(CountForm).where(CountForm.store_id == store_id, CountForm.created_at >= since)).all()
@@ -308,7 +314,7 @@ def shelf_order_for(session: Session, store_id: int, area: StorageArea) -> Shelf
 @app.get("/stores/{store_id}/shelf-order", response_model=list[ShelfOrder], responses=STORE_NOT_FOUND)
 def get_shelf_order(store_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
     get_store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     areas = session.exec(select(StorageArea).order_by(StorageArea.walk_order)).all()
     return [shelf_order_for(session, store_id, area) for area in areas]
 
@@ -317,7 +323,7 @@ def get_shelf_order(store_id: int, session: Session = Depends(get_session), user
 def set_shelf_order(store_id: int, order: ShelfOrder, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Save the shelf order for one location: the full list of its items, first to last."""
     get_store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     require_manager(user)
     area = session.exec(select(StorageArea).where(StorageArea.name == order.area)).first()
     if not area:
@@ -350,5 +356,5 @@ def get_count_form(form_id: int, session: Session = Depends(get_session), user: 
     form = session.get(CountForm, form_id)
     if not form:
         raise HTTPException(status_code=404, detail="Count form not found")
-    require_store(user, form.store_id)
+    require_store(user, form.store_id, session)
     return form_with_lines(session, form)

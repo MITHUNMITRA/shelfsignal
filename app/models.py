@@ -84,16 +84,22 @@ class VendorItem(SQLModel, table=True):
 
 # ---------- People who sign in ----------
 # Roles, from least to most access:
-#   crew    - counts and receives invoices at their own store
-#   manager - everything crew can do, plus the shelf order of their store
-#   admin   - corporate: every store
+#   crew           - counts and receives invoices at their own store
+#   manager        - everything crew can do, plus the shelf order of their store
+#   market_manager - every store in one market (about 10 stores)
+#   region_ops     - every store in one region
+#   admin          - corporate: every store, plus the catalog and settings
+
+ROLES = ("crew", "manager", "market_manager", "region_ops", "admin")
 
 class User(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     email: str = Field(max_length=200, unique=True, index=True)
     name: str = Field(max_length=100)
-    role: str = Field(max_length=20)  # "crew", "manager" or "admin"
-    store_id: int | None = Field(default=None, foreign_key="store.id")  # home store; empty for admins
+    role: str = Field(max_length=20)  # one of ROLES
+    store_id: int | None = Field(default=None, foreign_key="store.id")  # crew and managers: home store
+    market_id: int | None = Field(default=None, foreign_key="market.id")  # market managers: their market
+    region_id: int | None = Field(default=None, foreign_key="region.id")  # region ops: their region
     is_active: bool = True
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -105,6 +111,9 @@ class UserRead(SQLModel):
     role: str
     store_id: int | None
     store_name: str | None = None
+    market_id: int | None = None
+    region_id: int | None = None
+    scope: str = "All stores"  # what they can see, in words: "Store 202", "Phoenix market", "West region"
 
 
 class LoginResult(SQLModel):
@@ -165,6 +174,7 @@ class DeliveryBase(SQLModel):
     quantity: int = Field(gt=0)
     delivered_on: date
     reference: str = Field(min_length=1, max_length=50)
+    case_cost: float | None = Field(default=None, ge=0)  # price per case on the invoice, if known
 
 
 class Delivery(DeliveryBase, table=True):
@@ -321,7 +331,8 @@ class CatalogItem(SQLModel):
     unit: str
     category: str
     vendors: list[str]
-    case_cost: float = 0  # lowest price any vendor charges for one case
+    case_cost: float | None = None  # what one case costs; empty = no cost yet
+    cost_source: str | None = None  # "last invoice" or "vendor catalog"
     locations: list[str] = []  # where this item is stored, in walk order
     countable: bool = True
     wastable: bool = True
@@ -342,7 +353,7 @@ class WasteEntry(SQLModel, table=True):
     uom: str = Field(default="case", max_length=20)  # "case" or "each"
     reason: str = Field(max_length=40)
     note: str = Field(default="", max_length=200)
-    value: float = 0  # what it cost, worked out when it was recorded
+    value: float | None = None  # what it cost, worked out when it was recorded; empty = item has no cost
     recorded_by: str = Field(max_length=100)
     user_id: int | None = Field(default=None, foreign_key="user.id")
     recorded_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -377,7 +388,7 @@ class WasteRead(SQLModel):
     uom: str
     reason: str
     note: str
-    value: float
+    value: float | None
     recorded_by: str
     recorded_at: datetime
 
@@ -567,7 +578,7 @@ class BalanceItem(SQLModel):
     item: str
     category: str
     countable: bool
-    case_cost: float
+    case_cost: float | None  # empty = no cost yet; its dollar columns are 0 and left out of totals
     beginning_qty: float  # cases
     beginning: float      # $
     purchases_qty: float
@@ -592,3 +603,4 @@ class Balances(SQLModel):
     totals: BalanceDay  # the whole period: beginning of the first day, ending of the last
     days: list[BalanceDay]
     items: list[BalanceItem]
+    items_without_cost: int = 0  # left out of the dollar totals until someone adds a cost

@@ -25,7 +25,7 @@ import { AddItem } from './AddItem'
 import { Panel, Stat } from './Stat'
 import { clock, money, money2, qtyText, valueOf } from './countMath'
 
-type Line = { key: number; item: string; qty: number; uom: 'case' | 'each'; value: number; perCase: number }
+type Line = { key: number; item: string; qty: number; uom: 'case' | 'each'; value: number | null; perCase: number }
 
 const STATUS: Record<Transfer['status'], { label: string; variant: 'blue' | 'green' | 'neutral' | 'red' }> = {
   in_transit: { label: 'In transit', variant: 'blue' },
@@ -147,7 +147,7 @@ export function Transfers({ storeId, catalog, onSaved }: { storeId: number; cata
               <div style={{ maxWidth: 520 }}><TextInput label="Note for the other store (optional)" value={note} onChange={setNote} size="lg" /></div>
               {error && <Banner status="error" title={error} />}
               <HStack gap={3} justify="end" vAlign="center">
-                <Text weight="semibold">Total {money2(lines.reduce((n, l) => n + l.value, 0))}</Text>
+                <Text weight="semibold">Total {money2(lines.reduce((n, l) => n + (l.value ?? 0), 0))}</Text>
                 <Button label={isSaving ? 'Sending…' : to ? `Send to ${partners.find((p) => String(p.store_id) === to)?.store}` : 'Pick a store first'}
                   variant="primary" size="lg" onClick={send} isDisabled={isSaving || !to} />
               </HStack>

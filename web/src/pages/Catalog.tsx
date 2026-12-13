@@ -8,15 +8,18 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { Table, proportional, useTablePagination, useTableSortable, useTableSortableState } from '@astryxdesign/core/Table'
 import { Switch } from '@astryxdesign/core/Switch'
 import { Banner } from '@astryxdesign/core/Banner'
+import { Button } from '@astryxdesign/core/Button'
 import { patchJSON, type CatalogItem, type ItemFlag } from '../api'
 import { Panel } from './Stat'
+import { money2 } from './countMath'
 
 const FLAGS: { key: ItemFlag; label: string; meaning: string }[] = [
   { key: 'countable', label: 'Countable', meaning: 'on stock counts' },
   { key: 'wastable', label: 'Wastable', meaning: 'can be recorded as waste' },
   { key: 'transferable', label: 'Transferable', meaning: 'can be sent to another store' },
 ]
-const USE_FILTERS = ['Any use', ...FLAGS.flatMap((f) => [f.label, `Not ${f.label.toLowerCase()}`])]
+const MISSING_COST = 'Missing cost'
+const USE_FILTERS = ['Any use', ...FLAGS.flatMap((f) => [f.label, `Not ${f.label.toLowerCase()}`]), MISSING_COST]
 
 const PAGE_SIZE = 15
 
@@ -35,6 +38,7 @@ export function Catalog({ catalog, canEdit, onChanged }: Props) {
   const [page, setPage] = useState(1)
 
   const categories = ['All categories', ...new Set(catalog.map((i) => i.category))]
+  const missingCost = catalog.filter((i) => i.case_cost === null).length
   const vendors = ['All vendors', ...[...new Set(catalog.flatMap((i) => i.vendors))].sort()]
 
   const filtered = catalog.filter(
@@ -42,7 +46,8 @@ export function Catalog({ catalog, canEdit, onChanged }: Props) {
       (category === 'All categories' || i.category === category) &&
       (vendor === 'All vendors' || i.vendors.includes(vendor)) &&
       (i.name + ' ' + i.sku).toLowerCase().includes(search.toLowerCase()) &&
-      FLAGS.every((f) => use === 'Any use' || (use === f.label ? i[f.key] : use === `Not ${f.label.toLowerCase()}` ? !i[f.key] : true)),
+      (use !== MISSING_COST || i.case_cost === null) &&
+      FLAGS.every((f) => use === 'Any use' || use === MISSING_COST || (use === f.label ? i[f.key] : use === `Not ${f.label.toLowerCase()}` ? !i[f.key] : true)),
   )
 
   async function toggle(item: CatalogItem, flag: ItemFlag, on: boolean) {
@@ -82,6 +87,11 @@ export function Catalog({ catalog, canEdit, onChanged }: Props) {
         {canEdit ? ' Flip a switch to change an item.' : ' Only a corporate admin can change these.'}
       </Text>
       {error && <Banner status="error" title={error} />}
+      {missingCost > 0 && use !== MISSING_COST && (
+        <Banner status="warning" title={`${missingCost} item${missingCost === 1 ? ' has' : 's have'} no cost yet`}
+          description="Their waste shows “No cost” and they're left out of the dollar totals on Inventory balances. Add a vendor price or receive them on an invoice with a price."
+          endContent={<Button label="Show them" variant="ghost" onClick={() => filter(() => { setUse(MISSING_COST); setCategory('All categories'); setVendor('All vendors'); setSearch('') })} />} />
+      )}
 
       <Panel>
         <Table
@@ -100,10 +110,23 @@ export function Catalog({ catalog, canEdit, onChanged }: Props) {
                 </VStack>
               ),
             },
-            { key: 'category', header: 'Category', sortable: true, width: proportional(1) },
             {
-              key: 'locations', header: 'Stored in', width: proportional(1.1),
-              renderCell: (i) => <Text type="supporting">{i.locations.join(', ')}</Text>,
+              key: 'category', header: 'Category', sortable: true, width: proportional(1.2),
+              renderCell: (i) => (
+                <VStack gap={0}>
+                  <Text>{i.category}</Text>
+                  {i.locations.length > 0 && <Text type="supporting" color="secondary">{i.locations.join(', ')}</Text>}
+                </VStack>
+              ),
+            },
+            {
+              key: 'case_cost', header: 'Case cost', align: 'end', width: proportional(0.9),
+              renderCell: (i) => i.case_cost === null ? <Badge label="No cost" variant="yellow" /> : (
+                <VStack gap={0} hAlign="end">
+                  <Text weight="semibold">{money2(i.case_cost)}</Text>
+                  <Text type="supporting" color="secondary">{i.cost_source}</Text>
+                </VStack>
+              ),
             },
             ...FLAGS.map((f) => ({
               key: f.key,

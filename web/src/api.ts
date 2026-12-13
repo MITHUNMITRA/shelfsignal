@@ -75,7 +75,8 @@ export type CatalogItem = {
   unit: string
   category: string
   vendors: string[]
-  case_cost: number // cheapest vendor price for one case
+  case_cost: number | null // what one case costs: last invoice price, else cheapest vendor price. null = no cost yet
+  cost_source: 'last invoice' | 'vendor catalog' | null
   locations: string[] // storage locations this item is kept in, in walk order
   countable: boolean // shows up on stock counts
   wastable: boolean // can be recorded as waste
@@ -88,7 +89,12 @@ export type ItemFlag = 'countable' | 'wastable' | 'transferable'
 // After signing in, the API gives us a session token. We keep it in this browser
 // and send it with every request, so the API knows who is asking.
 
-export type User = { id: number; email: string; name: string; role: 'crew' | 'manager' | 'admin'; store_id: number | null; store_name: string | null }
+export type Role = 'crew' | 'manager' | 'market_manager' | 'region_ops' | 'admin'
+export type User = {
+  id: number; email: string; name: string; role: Role
+  store_id: number | null; store_name: string | null; market_id: number | null; region_id: number | null
+  scope: string // what they can see: "Store 202", "Phoenix market", "West region" or "All stores"
+}
 export type LoginResult = { token: string; user: User }
 export type AuthConfig = { google_client_id: string | null; demo_logins: boolean }
 
@@ -142,7 +148,7 @@ export type WasteEntry = {
   uom: 'case' | 'each'
   reason: string
   note: string
-  value: number // what it cost
+  value: number | null // what it cost; null = the item has no cost yet
   recorded_by: string
   recorded_at: string
 }
@@ -215,7 +221,7 @@ export type BalanceItem = {
   item: string
   category: string
   countable: boolean
-  case_cost: number
+  case_cost: number | null // null = no cost yet: its dollars are 0 and left out of totals
   beginning_qty: number; beginning: number
   purchases_qty: number; purchases: number
   transfers_in_qty: number; transfers_in: number
@@ -225,7 +231,7 @@ export type BalanceItem = {
   usage_qty: number; usage: number
   last_counted: string | null
 }
-export type Balances = { store_id: number; start: string; end: string; totals: BalanceDay; days: BalanceDay[]; items: BalanceItem[] }
+export type Balances = { store_id: number; start: string; end: string; totals: BalanceDay; days: BalanceDay[]; items: BalanceItem[]; items_without_cost: number }
 
 // Download a file from the API (with the sign-in token), e.g. a CSV export
 export async function downloadFile(path: string, filename: string) {

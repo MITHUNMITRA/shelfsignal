@@ -32,10 +32,10 @@ def client():
     app.dependency_overrides.clear()
 
 
-def add_user(client, email, name, role, store_id=None):
+def add_user(client, email, name, role, store_id=None, market_id=None, region_id=None):
     from app.models import User
     with Session(client.engine) as session:
-        session.add(User(email=email, name=name, role=role, store_id=store_id))
+        session.add(User(email=email, name=name, role=role, store_id=store_id, market_id=market_id, region_id=region_id))
         session.commit()
 
 
@@ -451,3 +451,87 @@ def test_balances_follow_the_usage_formula(client):
     csv_text = client.get(f"/stores/{a}/balances.csv", params={"start": "2026-12-02", "end": "2026-12-03"}).text
     assert csv_text.splitlines()[0].startswith("store,period_start,period_end,item")
     assert "Buns" in csv_text.splitlines()[1]
+
+
+# ---------- Market and region access ----------
+
+def make_two_regions(client):
+    """West region: LA market (stores 1, 2) and Phoenix market (store 3). Central region: Dallas market (store 4)."""
+    from app.models import Corporate, Market, Region, Store
+    with Session(client.engine) as session:
+        corp = Corporate(name="Co"); session.add(corp); session.flush()
+        west = Region(corporate_id=corp.id, name="West"); central = Region(corporate_id=corp.id, name="Central")
+        session.add_all([west, central]); session.flush()
+        la, phx, dal = Market(region_id=west.id, name="LA"), Market(region_id=west.id, name="Phoenix"), Market(region_id=central.id, name="Dallas")
+        session.add_all([la, phx, dal]); session.flush()
+        stores = [Store(name=f"Store {i}", city="X", market_id=m.id) for i, m in enumerate([la, la, phx, dal], start=1)]
+        session.add_all(stores); session.commit()
+        return {"west": west.id, "la": la.id, "stores": [s.id for s in stores]}
+
+
+def test_market_manager_sees_only_their_market(client):
+    ids = make_two_regions(client)
+    s1, s2, s3, s4 = ids["stores"]
+    add_user(client, "dana@test.dev", "Dana", "market_manager", market_id=ids["la"])
+    sign_in(client, "dana@test.dev")
+    assert client.get("/auth/me").json()["scope"] == "LA market"
+    assert [l["store_id"] for l in client.get("/locations").json()] == [s1, s2]
+    assert [s["id"] for s in client.get("/stores").json()] == [s1, s2]
+    assert client.get(f"/stores/{s2}/count-forms").status_code == 200
+    blocked = client.get(f"/stores/{s3}/count-forms")
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"] == "You can only do this for stores in your market"
+
+
+def test_region_ops_see_every_market_in_their_region(client):
+    ids = make_two_regions(client)
+    s1, s2, s3, s4 = ids["stores"]
+    add_user(client, "omar@test.dev", "Omar", "region_ops", region_id=ids["west"])
+    sign_in(client, "omar@test.dev")
+    assert client.get("/auth/me").json()["scope"] == "West region"
+    assert sorted(l["store_id"] for l in client.get("/locations").json()) == [s1, s2, s3]
+    assert client.get(f"/stores/{s3}/waste").status_code == 200
+    assert client.get(f"/stores/{s4}/waste").status_code == 403
+
+
+def test_crew_cannot_open_another_store(client):
+    ids = make_two_regions(client)
+    s1, s2 = ids["stores"][:2]
+    add_user(client, "crew@test.dev", "Crew", "crew", store_id=s1)
+    sign_in(client, "crew@test.dev")
+    assert client.get(f"/stores/{s1}").status_code == 200
+    assert client.get(f"/stores/{s2}").status_code == 403
+    assert [l["store_id"] for l in client.get("/locations").json()] == [s1]
+
+
+# ---------- Item cost ----------
+
+def test_item_cost_is_the_last_invoice_price(client):
+    store = make_store(client)
+    add_priced_items(client, [("Buns", "case of 96", 28.80, {})])
+    item = lambda: next(i for i in client.get("/catalog").json() if i["name"] == "Buns")  # noqa: E731
+    assert (item()["case_cost"], item()["cost_source"]) == (28.80, "vendor catalog")
+    for day, price in [("2026-12-01", 30.00), ("2026-12-05", 31.50)]:
+        client.post("/deliveries", json={"store_id": store["id"], "vendor": "Summit", "item": "Buns", "quantity": 2,
+                                         "delivered_on": day, "reference": f"INV-{day}", "case_cost": price})
+    assert (item()["case_cost"], item()["cost_source"]) == (31.50, "last invoice")
+    waste = client.post("/waste", json={"store_id": store["id"], "wasted_on": "2026-12-06",
+                                        "lines": [{"item": "Buns", "qty": 2, "uom": "case", "reason": "Expired"}]})
+    assert waste.json()[0]["value"] == 63.0
+
+
+def test_items_without_a_cost_show_no_value(client):
+    from app.models import Category, Item
+    store = make_store(client)
+    with Session(client.engine) as session:
+        category = Category(name="New"); session.add(category); session.flush()
+        session.add(Item(sku="N-1", name="Hot Honey", unit="4 x 1 gal", category_id=category.id)); session.commit()
+    hot_honey = next(i for i in client.get("/catalog").json() if i["name"] == "Hot Honey")
+    assert hot_honey["case_cost"] is None and hot_honey["cost_source"] is None
+    waste = client.post("/waste", json={"store_id": store["id"], "wasted_on": "2026-12-06",
+                                        "lines": [{"item": "Hot Honey", "qty": 1, "uom": "case", "reason": "Spoiled"}]})
+    assert waste.status_code == 201
+    assert waste.json()[0]["value"] is None  # not a made-up $0
+    balances = client.get(f"/stores/{store['id']}/balances?start=2026-12-06&end=2026-12-06").json()
+    assert balances["items_without_cost"] == 1
+    assert balances["items"][0]["case_cost"] is None

@@ -57,11 +57,12 @@ def compute(session: Session, store: Store, start: date, end: date):
         ).all()
     }
     for d in session.exec(select(Delivery).where(Delivery.store_id == store.id, Delivery.delivered_on >= start, Delivery.delivered_on <= end)).all():
-        price = vendor_price.get((d.vendor, d.item), prices.case_cost.get(d.item, 0.0))
+        # What this invoice line cost: its own price, else that vendor's list price, else the item's cost
+        price = d.case_cost if d.case_cost is not None else vendor_price.get((d.vendor, d.item), prices.case_cost.get(d.item, 0.0))
         add(d.item, d.delivered_on, "purchases", d.quantity, d.quantity * price)
 
     for w in session.exec(select(WasteEntry).where(WasteEntry.store_id == store.id, WasteEntry.wasted_on >= start, WasteEntry.wasted_on <= end)).all():
-        add(w.item, w.wasted_on, "waste", to_cases(w.item, w.qty, w.uom), w.value)
+        add(w.item, w.wasted_on, "waste", to_cases(w.item, w.qty, w.uom), w.value or 0.0)
 
     for t, line in session.exec(
         select(Transfer, TransferLine).join(TransferLine, TransferLine.transfer_id == Transfer.id)
@@ -96,7 +97,7 @@ def compute(session: Session, store: Store, start: date, end: date):
     day_rows = {d: {"beginning": 0.0, "ending": 0.0, "counted": 0, **{f: 0.0 for f in FIELDS}} for d in days}
     item_rows = []
     for item in items:
-        cost = prices.case_cost.get(item, 0.0)
+        cost = prices.case_cost.get(item, 0.0)  # no cost: its dollars stay 0 and it's counted in items_without_cost
         begin_qty, _ = on_hand(item, start - timedelta(days=1))
         totals = {f: [0.0, 0.0] for f in FIELDS}
         last = None
@@ -115,7 +116,8 @@ def compute(session: Session, store: Store, start: date, end: date):
         usage = begin_qty * cost + totals["purchases"][1] + totals["transfers_in"][1] - totals["transfers_out"][1] - end_qty * cost
         item_obj = prices.items.get(item)
         item_rows.append(BalanceItem(
-            item=item, category=category_of.get(item, "Other"), countable=item_obj.countable if item_obj else True, case_cost=cost,
+            item=item, category=category_of.get(item, "Other"), countable=item_obj.countable if item_obj else True,
+            case_cost=cost if prices.has_cost(item) else None,
             beginning_qty=round(begin_qty, 2), beginning=round(begin_qty * cost, 2),
             purchases_qty=round(totals["purchases"][0], 2), purchases=round(totals["purchases"][1], 2),
             transfers_in_qty=round(totals["transfers_in"][0], 2), transfers_in=round(totals["transfers_in"][1], 2),
@@ -157,12 +159,13 @@ def balances(store_id: int, start: date | None = None, end: date | None = None,
     store = session.get(Store, store_id)
     if not store:
         raise HTTPException(status_code=404, detail="Store not found")
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     start, end = period_or_422(start, end)
     days, items, period, day_obj = compute(session, store, start, end)
     totals = day_obj(end, period).model_copy(update={"day": start, "items_counted": days[-1].items_counted})
     items.sort(key=lambda i: -i.usage)
-    return Balances(store_id=store_id, start=start, end=end, totals=totals, days=days, items=items)
+    return Balances(store_id=store_id, start=start, end=end, totals=totals, days=days, items=items,
+                    items_without_cost=sum(1 for i in items if i.case_cost is None))
 
 
 @router.get("/stores/{store_id}/balances.csv")

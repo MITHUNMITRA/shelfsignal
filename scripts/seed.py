@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from zoneinfo import ZoneInfo
 
-from sqlmodel import Session, SQLModel
+from sqlmodel import Session, SQLModel, select
 
 from app.db import engine
 from app.costs import each_per_case
@@ -24,8 +24,10 @@ from app.models import (
 
 # Demo people, one per role, so you can sign in as each and see what they can do
 DEMO_USERS = [
-    # email, name, role, home store (None = corporate admin, sees every store)
+    # email, name, role, what they look after: a store, a market or a region (None = corporate admin, every store)
     ("admin@shelfsignal.dev", "Alex Morgan", "admin", None),
+    ("omar@shelfsignal.dev", "Omar K.", "region_ops", "West"),
+    ("dana@shelfsignal.dev", "Dana P.", "market_manager", "Phoenix"),
     ("kevin@shelfsignal.dev", "Kevin W.", "manager", "Store 103"),
     ("maria@shelfsignal.dev", "Maria G.", "crew", "Store 103"),
     ("priya@shelfsignal.dev", "Priya S.", "manager", "Store 202"),
@@ -53,6 +55,7 @@ MARKET_TIME_ZONES = {
     "Los Angeles": "America/Los_Angeles", "Seattle": "America/Los_Angeles", "Phoenix": "America/Phoenix",
     "Dallas": "America/Chicago", "Chicago": "America/Chicago",
 }
+NEW_ITEMS_WITHOUT_COST = [("Produce", "Microgreens Mix", "case of 4"), ("Sauces & Condiments", "Hot Honey", "4 x 1 gal")]
 HISTORY_DAYS = 14  # days of count history to create
 
 random.seed(42)  # same "random" data every time you run it
@@ -303,6 +306,13 @@ def seed_catalog(session):
             PRICE[(vendor_name, item.name)] = round(base_cost[item.name] * markup, 2)
             session.add(VendorItem(vendor_id=vendor.id, item_id=item.id, case_cost=PRICE[(vendor_name, item.name)]))
         supplies[vendor_name] = items
+
+    # Two new items just added to the catalog: no vendor sells them yet and nothing has been invoiced,
+    # so they have no cost. They show up on the admin's "Missing cost" list.
+    for category_name, name, unit in NEW_ITEMS_WITHOUT_COST:
+        category_id = items_by_category[category_name][0].category_id
+        session.add(Item(sku=f"SKU-{sku}", name=name, unit=unit, category_id=category_id))
+        sku += 1
     return supplies
 
 
@@ -338,11 +348,15 @@ def seed_activity(session, stores, supplies, stock):
             for item in items:
                 qty = random.randint(2, 20)
                 ordered = qty + 1 if random.random() < 0.1 else qty
+                # What was actually charged: usually the list price, sometimes a few percent off it
+                paid = PRICE[(vendor_name, item.name)]
+                if random.random() < 0.3:
+                    paid = round(paid * random.uniform(0.95, 1.08), 2)
                 session.add(PurchaseOrderLine(order_id=order.id, item=item.name, qty=ordered, qty_received=qty,
-                                              case_cost=PRICE[(vendor_name, item.name)]))
+                                              case_cost=paid))
                 line = Delivery(
                     store_id=store.id, vendor=vendor_name, item=item.name, quantity=qty,
-                    delivered_on=delivered_on, reference=f"INV-{invoice}",
+                    delivered_on=delivered_on, reference=f"INV-{invoice}", case_cost=paid,
                 )
                 session.add(line)
                 store_lines.append(line)
@@ -363,7 +377,7 @@ def seed_activity(session, stores, supplies, stock):
             line = random.choice(store_lines)
             session.add(Delivery(
                 store_id=store.id, vendor=line.vendor, item=line.item, quantity=line.quantity,
-                delivered_on=line.delivered_on, reference=line.reference,
+                delivered_on=line.delivered_on, reference=line.reference, case_cost=line.case_cost,
             ))
 
         stock[store.id] = delivered
@@ -517,9 +531,13 @@ def seed_counts(session, store, delivered, supplies):
 
 def seed_users(session, stores):
     by_name = {s.name: s for s in stores}
-    for email, name, role, store_name in DEMO_USERS:
-        store = by_name.get(store_name) if store_name else None
-        session.add(User(email=email, name=name, role=role, store_id=store.id if store else None))
+    markets = {m.name: m.id for m in session.exec(select(Market)).all()}
+    regions = {r.name: r.id for r in session.exec(select(Region)).all()}
+    for email, name, role, scope in DEMO_USERS:
+        store = by_name.get(scope) if role in ("crew", "manager") else None
+        session.add(User(email=email, name=name, role=role, store_id=store.id if store else None,
+                         market_id=markets.get(scope) if role == "market_manager" else None,
+                         region_id=regions.get(scope) if role == "region_ops" else None))
 
 
 def main():
@@ -544,7 +562,7 @@ def main():
 
     print("Done.")
     print(f"  Stores: {len(stores)} in {sum(len(m) for m in REGIONS.values())} markets and {len(REGIONS)} regions")
-    print(f"  Items: {sum(len(rows) for rows in CATALOG.values())} in {len(CATALOG)} categories")
+    print(f"  Items: {sum(len(rows) for rows in CATALOG.values())} in {len(CATALOG)} categories, plus {len(NEW_ITEMS_WITHOUT_COST)} new ones with no cost yet")
     print(f"  Demo users: {', '.join(f'{n} ({r})' for _, n, r, _ in DEMO_USERS)}")
     print("  Add yourself for Google sign-in: python -m scripts.add_user you@gmail.com \"Your Name\" admin")
     print(f"  Storage locations: {', '.join(a for a, _ in STORAGE_AREAS)}")

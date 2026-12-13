@@ -22,7 +22,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlmodel import Session, select
 
 from app.db import get_session
-from app.models import Store, User, UserRead
+from app.models import Market, Region, Store, User, UserRead
 
 JWT_SECRET = os.getenv("JWT_SECRET", "dev-only-secret-change-me-before-going-live")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID") or None
@@ -42,9 +42,20 @@ def make_token(user: User) -> str:
     return jwt.encode(claims, JWT_SECRET, algorithm="HS256")
 
 
+def scope_label(session: Session, user: User) -> str:
+    """What this person can see, in words."""
+    if user.role in ("crew", "manager") and user.store_id:
+        return session.get(Store, user.store_id).name
+    if user.role == "market_manager" and user.market_id:
+        return f"{session.get(Market, user.market_id).name} market"
+    if user.role == "region_ops" and user.region_id:
+        return f"{session.get(Region, user.region_id).name} region"
+    return "All stores"
+
+
 def user_read(session: Session, user: User) -> UserRead:
     store = session.get(Store, user.store_id) if user.store_id else None
-    return UserRead(**user.model_dump(), store_name=store.name if store else None)
+    return UserRead(**user.model_dump(), store_name=store.name if store else None, scope=scope_label(session, user))
 
 
 def verify_google_token(credential: str) -> dict:
@@ -79,14 +90,49 @@ def current_user(
     return user
 
 
-def require_store(user: User, store_id: int) -> None:
-    """Crew and managers can only work on their own store. Admins can work on any."""
-    if user.role != "admin" and user.store_id != store_id:
-        raise HTTPException(status_code=403, detail="You can only do this for your own store")
+def store_filter(user: User):
+    """A WHERE clause for the stores this person may see, or None for every store.
+    Use it in queries that join Store and Market."""
+    if user.role == "admin":
+        return None
+    if user.role == "market_manager":
+        return Store.market_id == user.market_id
+    if user.role == "region_ops":
+        return Market.region_id == user.region_id
+    return Store.id == user.store_id  # crew and store managers: their own store
+
+
+def can_see_store(session: Session, user: User, store_id: int) -> bool:
+    if user.role == "admin":
+        return True
+    if user.role in ("crew", "manager"):
+        return user.store_id == store_id
+    store = session.get(Store, store_id)
+    if not store or store.market_id is None:
+        return False
+    if user.role == "market_manager":
+        return store.market_id == user.market_id
+    if user.role == "region_ops":
+        market = session.get(Market, store.market_id)
+        return market is not None and market.region_id == user.region_id
+    return False
+
+
+def require_store(user: User, store_id: int, session: Session) -> None:
+    """Crew and store managers work on their own store, market managers on their market,
+    region ops on their region, admins on every store. Anything else is refused (403)."""
+    if not can_see_store(session, user, store_id):
+        if user.role == "market_manager":
+            detail = "You can only do this for stores in your market"
+        elif user.role == "region_ops":
+            detail = "You can only do this for stores in your region"
+        else:
+            detail = "You can only do this for your own store"
+        raise HTTPException(status_code=403, detail=detail)
 
 
 def require_manager(user: User) -> None:
-    if user.role not in ("manager", "admin"):
+    if user.role == "crew":
         raise HTTPException(status_code=403, detail="Only a manager can do this")
 
 

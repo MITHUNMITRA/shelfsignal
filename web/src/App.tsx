@@ -44,7 +44,7 @@ const PAGES: { id: Page; label: string; icon: string; title: string; section: st
 ]
 const SECTIONS = [...new Set(PAGES.map((p) => p.section))]
 
-const ROLE_LABEL: Record<User['role'], string> = { crew: 'Crew', manager: 'Manager', admin: 'Corporate admin' }
+const ROLE_LABEL: Record<User['role'], string> = { crew: 'Crew', manager: 'Manager', market_manager: 'Market manager', region_ops: 'Region ops', admin: 'Corporate admin' }
 
 export default function App() {
   // Who is signed in. Checked once with the API when the app opens.
@@ -82,9 +82,11 @@ export default function App() {
     getJSON<CatalogItem[]>('/catalog').then(setCatalog).catch(() => setLoadError('Could not load the item catalog. Open http://localhost:8000/catalog to see why.'))
   }, [user])
 
-  // Crew and managers work at one store: it's picked for them. Admins pick any store.
+  // Crew and store managers work at one store: it's picked for them.
+  // Market managers, region ops and admins pick a store from the ones they can see.
   const isAdmin = user?.role === 'admin'
-  const home = !isAdmin ? locations[0] : undefined
+  const picksStore = user !== undefined && user.role !== 'crew' && user.role !== 'manager'
+  const home = !picksStore ? locations[0] : undefined
   const activeStoreId = home ? String(home.store_id) : storeId
 
   // Reload a store's invoices and counts (when picked, and after saving)
@@ -110,9 +112,12 @@ export default function App() {
     if (activeStoreId) loadEvents(activeStoreId)
   }
 
+  // When there's only one region or market to choose from, it's chosen already
   const regions = [...new Set(locations.map((l) => l.region))]
-  const markets = [...new Set(locations.filter((l) => l.region === region).map((l) => l.market))]
-  const stores = locations.filter((l) => l.market === market)
+  const regionNow = region ?? (regions.length === 1 ? regions[0] : undefined)
+  const markets = [...new Set(locations.filter((l) => l.region === regionNow).map((l) => l.market))]
+  const marketNow = market ?? (markets.length === 1 ? markets[0] : undefined)
+  const stores = locations.filter((l) => l.market === marketNow)
   const picked = locations.find((l) => String(l.store_id) === activeStoreId)
   const current = PAGES.find((p) => p.id === page)!
   // Crew don't see the shelf order page; only managers and admins can change it
@@ -133,7 +138,7 @@ export default function App() {
               <div className="ss-avatar">{user.name.split(' ').map((w) => w[0]).join('').slice(0, 2)}</div>
               <VStack gap={0} style={{ flex: 1, minWidth: 0 }}>
                 <Text weight="semibold">{user.name}</Text>
-                <Text type="supporting" color="secondary">{ROLE_LABEL[user.role]} · {user.store_name ?? 'All stores'}</Text>
+                <Text type="supporting" color="secondary">{ROLE_LABEL[user.role]} · {user.scope}</Text>
               </VStack>
             </div>
           )}
@@ -208,12 +213,12 @@ export default function App() {
             </VStack>
           </HStack>
 
-          {isAdmin && <HStack gap={4} wrap="wrap">
-            <Selector label="Region" options={regions} value={region} size="lg" width={240}
-              onChange={(v) => { setRegion(v ?? undefined); setMarket(undefined); setStoreId(undefined); setEvents(undefined) }} />
-            <Selector label="Market" options={markets} value={market} size="lg" width={240} isDisabled={!region}
-              onChange={(v) => { setMarket(v ?? undefined); setStoreId(undefined); setEvents(undefined) }} />
-            <Selector label="Store" size="lg" width={300} isDisabled={!market} value={storeId}
+          {picksStore && <HStack gap={4} wrap="wrap">
+            {regions.length > 1 && <Selector label="Region" options={regions} value={regionNow} size="lg" width={240}
+              onChange={(v) => { setRegion(v ?? undefined); setMarket(undefined); setStoreId(undefined); setEvents(undefined) }} />}
+            {(regions.length > 1 || markets.length > 1) && <Selector label="Market" options={markets} value={marketNow} size="lg" width={240} isDisabled={!regionNow}
+              onChange={(v) => { setMarket(v ?? undefined); setStoreId(undefined); setEvents(undefined) }} />}
+            <Selector label="Store" size="lg" width={300} isDisabled={!marketNow} value={storeId}
               options={stores.map((l) => ({ value: String(l.store_id), label: `${l.store} · ${l.city}` }))}
               onChange={(v) => { setStoreId(v ?? undefined); setMessage(undefined) }} />
           </HStack>}
@@ -227,7 +232,7 @@ export default function App() {
           <Catalog catalog={catalog} canEdit={isAdmin}
             onChanged={(item) => setCatalog((all) => all.map((c) => (c.item_id === item.item_id ? item : c)))} />
         ) : !picked || !events ? (
-          <Banner status="info" title="Pick a region, market and store to begin." />
+          <Banner status="info" title={regions.length > 1 ? 'Pick a region, market and store to begin.' : markets.length > 1 ? 'Pick a market and store to begin.' : 'Pick a store to begin.'} />
         ) : page === 'overview' ? (
           <Overview events={events} />
         ) : page === 'invoices' ? (
