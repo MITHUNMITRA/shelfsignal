@@ -194,7 +194,7 @@ export default function App() {
 
   return (
     <Theme theme={themes[themeSlug]} mode={mode}>
-    <AppShell sideNav={<Theme theme={themes[themeSlug]} mode="dark"><div className="ss-nav-theme">{sideNav}</div></Theme>} variant="wash">
+    <AppShell sideNav={sideNav} variant="wash">
       <VStack gap={6} padding={8} width="100%" maxWidth={1400} style={{ margin: '0 auto' }}>
         {/* Page header with the Region -> Market -> Store picker */}
         <div className="ss-hero"><VStack gap={4}>
