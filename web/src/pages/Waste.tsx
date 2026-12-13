@@ -22,7 +22,7 @@ import { AddItem } from './AddItem'
 import { Panel, Stat } from './Stat'
 import { money, money2, qtyText, shortDate, valueOf } from './countMath'
 
-type Line = { key: number; item: string; qty: number; uom: 'case' | 'each'; reason: string; note: string; value: number; perCase: number }
+type Line = { key: number; item: string; qty: number; uom: 'case' | 'each'; reason: string; note: string; value: number | null; perCase: number }
 
 const PAGE_SIZE = 12
 const daysAgo = (n: number) => new Date(Date.now() - n * 86400000).toLocaleDateString('en-CA')
@@ -46,7 +46,7 @@ export function Waste({ storeId, catalog, onSaved }: { storeId: number; catalog:
   useEffect(() => { load() }, [storeId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const wastable = catalog.filter((c) => c.wastable)
-  const sheetTotal = lines.reduce((n, l) => n + l.value, 0)
+  const sheetTotal = lines.reduce((n, l) => n + (l.value ?? 0), 0) // items with no cost add nothing
 
   async function submit() {
     setError(undefined)
@@ -69,13 +69,13 @@ export function Waste({ storeId, catalog, onSaved }: { storeId: number; catalog:
   // ----- Totals for the headline cards -----
   const since = daysAgo(Number(days))
   const inPeriod = history.filter((w) => w.wasted_on > since)
-  const sum = (list: WasteEntry[]) => list.reduce((n, w) => n + w.value, 0)
+  const sum = (list: WasteEntry[]) => list.reduce((n, w) => n + (w.value ?? 0), 0)
   const todays = history.filter((w) => w.wasted_on === today())
   const byReason = new Map<string, number>()
   const byItem = new Map<string, number>()
   for (const w of inPeriod) {
-    byReason.set(w.reason, (byReason.get(w.reason) ?? 0) + w.value)
-    byItem.set(w.item, (byItem.get(w.item) ?? 0) + w.value)
+    byReason.set(w.reason, (byReason.get(w.reason) ?? 0) + (w.value ?? 0))
+    byItem.set(w.item, (byItem.get(w.item) ?? 0) + (w.value ?? 0))
   }
   const top = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1])[0]
   const topReason = top(byReason)

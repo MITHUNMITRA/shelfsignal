@@ -52,7 +52,7 @@ def list_vendors(session: Session = Depends(get_session), user: User = Depends(c
 def order_guide(store_id: int, vendor: str, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Everything this vendor sells, with on hand (latest count), on order, par and a suggested quantity."""
     store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     v = vendor_or_404(session, vendor)
     sold = session.exec(
         select(Item, Category, VendorItem.case_cost)
@@ -99,7 +99,7 @@ def order_guide(store_id: int, vendor: str, session: Session = Depends(get_sessi
 @router.post("/orders", response_model=OrderRead, status_code=201)
 def place_order(body: OrderCreate, session: Session = Depends(get_session), user: User = Depends(current_user)):
     store_or_404(session, body.store_id)
-    require_store(user, body.store_id)
+    require_store(user, body.store_id, session)
     v = vendor_or_404(session, body.vendor)
     if body.delivery_date < date.today() - timedelta(days=1):
         raise HTTPException(status_code=422, detail="Delivery date can't be in the past")
@@ -122,7 +122,7 @@ def place_order(body: OrderCreate, session: Session = Depends(get_session), user
 @router.get("/stores/{store_id}/orders", response_model=list[OrderRead])
 def list_orders(store_id: int, days: int = 60, session: Session = Depends(get_session), user: User = Depends(current_user)):
     store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 365)))
     orders = session.exec(
         select(PurchaseOrder).where(PurchaseOrder.store_id == store_id, PurchaseOrder.ordered_at >= since)
@@ -142,7 +142,7 @@ def order_or_404(session: Session, order_id: int) -> PurchaseOrder:
 def receive_order(order_id: int, body: OrderReceive, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Check in the delivery. What arrived is saved as the invoice lines for this order."""
     o = order_or_404(session, order_id)
-    require_store(user, o.store_id)
+    require_store(user, o.store_id, session)
     if o.status != "ordered":
         raise HTTPException(status_code=409, detail=f"This order is already {o.status}")
     lines = {l.id: l for l in session.exec(select(PurchaseOrderLine).where(PurchaseOrderLine.order_id == o.id)).all()}
@@ -156,7 +156,7 @@ def receive_order(order_id: int, body: OrderReceive, session: Session = Depends(
         session.add(line)
         if line.qty_received > 0:
             session.add(Delivery(store_id=o.store_id, vendor=o.vendor, item=line.item, quantity=line.qty_received,
-                                 delivered_on=today, reference=invoice))
+                                 delivered_on=today, reference=invoice, case_cost=line.case_cost))
     o.status, o.received_by, o.received_at, o.invoice = "received", user.name, datetime.now(timezone.utc), invoice
     session.add(o)
     session.commit()
@@ -167,7 +167,7 @@ def receive_order(order_id: int, body: OrderReceive, session: Session = Depends(
 @router.post("/orders/{order_id}/cancel", response_model=OrderRead)
 def cancel_order(order_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
     o = order_or_404(session, order_id)
-    require_store(user, o.store_id)
+    require_store(user, o.store_id, session)
     if o.status != "ordered":
         raise HTTPException(status_code=409, detail=f"This order is already {o.status}")
     o.status = "cancelled"

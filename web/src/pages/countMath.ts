@@ -62,7 +62,9 @@ export const took = (from: string | null | undefined, to: string | null | undefi
 // "2026-12-08" -> "Tue, Dec 8" (read as a local date, not UTC)
 export const shortDate = (d: string) => new Date(`${d}T00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 
-export const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+// No cost known yet: say so rather than show a made-up $0
+export const NO_COST = 'No cost'
+export const money = (n: number | null) => n === null ? NO_COST : n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
 
 // Cases + loose units typed by a person -> one quantity to save.
 // Whole cases stay in cases; anything with loose units is saved as single units ("each").
@@ -83,7 +85,7 @@ export function qtyText(qty: number, uom: string, perCase: number) {
 }
 
 // Value of a quantity at the cheapest case price
-export const valueOf = (qty: number, uom: string, caseCost: number, perCase: number) =>
-  uom === 'each' ? (qty * caseCost) / Math.max(perCase, 1) : qty * caseCost
+export const valueOf = (qty: number, uom: string, caseCost: number | null, perCase: number): number | null =>
+  caseCost === null ? null : uom === 'each' ? (qty * caseCost) / Math.max(perCase, 1) : qty * caseCost
 
-export const money2 = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+export const money2 = (n: number | null) => n === null ? NO_COST : n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })

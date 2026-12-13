@@ -30,6 +30,8 @@ declare global {
 const ROLE_INFO: Record<User['role'], { label: string; variant: 'blue' | 'green' | 'purple'; can: string }> = {
   crew: { label: 'Crew', variant: 'green', can: 'Counts stock and receives invoices at their store' },
   manager: { label: 'Manager', variant: 'blue', can: 'Everything crew can do, plus the shelf order' },
+  market_manager: { label: 'Market manager', variant: 'blue', can: 'Every store in their market' },
+  region_ops: { label: 'Region ops', variant: 'purple', can: 'Every market in their region' },
   admin: { label: 'Corporate admin', variant: 'purple', can: 'Every store, every region' },
 }
 
@@ -107,7 +109,7 @@ export function Login({ onSignedIn }: { onSignedIn: (result: LoginResult) => voi
                           <Badge label={ROLE_INFO[u.role].label} variant={ROLE_INFO[u.role].variant} />
                         </HStack>
                         <Text type="supporting" color="secondary">
-                          {u.store_name ?? 'All stores'} · {ROLE_INFO[u.role].can}
+                          {u.scope} · {ROLE_INFO[u.role].can}
                         </Text>
                       </VStack>
                       <Button label="Sign in" onClick={() => demoLogin(u.email)} />

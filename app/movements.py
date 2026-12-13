@@ -44,9 +44,9 @@ def waste_reasons(user: User = Depends(current_user)):
 
 @router.post("/waste", response_model=list[WasteRead], status_code=201, responses=STORE_NOT_FOUND)
 def record_waste(sheet: WasteCreate, session: Session = Depends(get_session), user: User = Depends(current_user)):
-    """Record one or more items thrown away. The value is worked out from the cheapest case price."""
+    """Record one or more items thrown away. The value is worked out from the item's cost (empty if it has none)."""
     store_or_404(session, sheet.store_id)
-    require_store(user, sheet.store_id)
+    require_store(user, sheet.store_id, session)
     check_items(session, [l.item for l in sheet.lines], "wastable", "recorded as waste")
     prices = Prices(session)
     entries = [
@@ -67,7 +67,7 @@ def record_waste(sheet: WasteCreate, session: Session = Depends(get_session), us
 @router.get("/stores/{store_id}/waste", response_model=list[WasteRead], responses=STORE_NOT_FOUND)
 def list_waste(store_id: int, days: int = 14, session: Session = Depends(get_session), user: User = Depends(current_user)):
     store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     since = date.today() - timedelta(days=max(1, min(days, 365)))
     return session.exec(
         select(WasteEntry).where(WasteEntry.store_id == store_id, WasteEntry.wasted_on > since)
@@ -93,7 +93,7 @@ def transfer_read(session: Session, t: Transfer, names: dict[int, str] | None = 
 def transfer_partners(store_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Stores this store can send to: the other stores in its market."""
     store = store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     others = session.exec(
         select(Store).where(Store.market_id == store.market_id, Store.id != store_id).order_by(Store.name)
     ).all()
@@ -104,7 +104,7 @@ def transfer_partners(store_id: int, session: Session = Depends(get_session), us
 def send_transfer(body: TransferCreate, session: Session = Depends(get_session), user: User = Depends(current_user)):
     sender = store_or_404(session, body.from_store_id)
     receiver = store_or_404(session, body.to_store_id)
-    require_store(user, body.from_store_id)  # you can only send stock from your own store
+    require_store(user, body.from_store_id, session)  # you can only send stock from your own store
     if sender.id == receiver.id:
         raise HTTPException(status_code=422, detail="Pick a different store to send to")
     if sender.market_id != receiver.market_id:
@@ -116,7 +116,7 @@ def send_transfer(body: TransferCreate, session: Session = Depends(get_session),
     session.flush()
     for l in body.lines:
         session.add(TransferLine(transfer_id=t.id, item=l.item, uom=l.uom, qty_sent=l.qty,
-                                 unit_value=round(prices.unit_value(l.item, l.uom), 4)))
+                                 unit_value=round(prices.unit_value(l.item, l.uom) or 0.0, 4)))  # 0 if no cost yet
     session.commit()
     session.refresh(t)
     return transfer_read(session, t)
@@ -133,7 +133,7 @@ def transfer_or_404(session: Session, transfer_id: int) -> Transfer:
 def receive_transfer(transfer_id: int, body: TransferReceive, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """The receiving store confirms what arrived. Lines not listed arrived exactly as sent."""
     t = transfer_or_404(session, transfer_id)
-    require_store(user, t.to_store_id)
+    require_store(user, t.to_store_id, session)
     if t.status != "in_transit":
         raise HTTPException(status_code=409, detail=f"This transfer is already {t.status.replace('_', ' ')}")
     lines = {l.id: l for l in session.exec(select(TransferLine).where(TransferLine.transfer_id == t.id)).all()}
@@ -154,7 +154,7 @@ def receive_transfer(transfer_id: int, body: TransferReceive, session: Session =
 @router.post("/transfers/{transfer_id}/cancel", response_model=TransferRead)
 def cancel_transfer(transfer_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
     t = transfer_or_404(session, transfer_id)
-    require_store(user, t.from_store_id)
+    require_store(user, t.from_store_id, session)
     if t.status != "in_transit":
         raise HTTPException(status_code=409, detail=f"This transfer is already {t.status.replace('_', ' ')}")
     t.status = "cancelled"
@@ -168,7 +168,7 @@ def cancel_transfer(transfer_id: int, session: Session = Depends(get_session), u
 def list_transfers(store_id: int, days: int = 30, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Transfers in and out of this store, newest first."""
     store_or_404(session, store_id)
-    require_store(user, store_id)
+    require_store(user, store_id, session)
     since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 365)))
     found = session.exec(
         select(Transfer).where((Transfer.from_store_id == store_id) | (Transfer.to_store_id == store_id), Transfer.sent_at >= since)

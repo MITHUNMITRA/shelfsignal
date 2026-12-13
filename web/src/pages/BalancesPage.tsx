@@ -18,7 +18,7 @@ import { Table, proportional, useTablePagination } from '@astryxdesign/core/Tabl
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { downloadFile, getJSON, today, type BalanceItem, type Balances } from '../api'
 import { Panel, Stat } from './Stat'
-import { money, shortDate } from './countMath'
+import { money, NO_COST, shortDate } from './countMath'
 
 const PAGE_SIZE = 12
 const yesterday = () => new Date(new Date(`${today()}T00:00`).getTime() - 86400000).toLocaleDateString('en-CA')
@@ -26,10 +26,10 @@ const daysBack = (n: number) => new Date(new Date(`${today()}T00:00`).getTime() 
 const cases = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1)} cs`
 
 // "$1,240" with "12 cs" underneath
-function Cell({ dollars, qty, strong }: { dollars: number; qty?: number; strong?: boolean }) {
+function Cell({ dollars, qty, strong, noCost }: { dollars: number; qty?: number; strong?: boolean; noCost?: boolean }) {
   return (
     <VStack gap={0} hAlign="end">
-      <Text weight={strong ? 'bold' : undefined}>{dollars ? money(dollars) : '—'}</Text>
+      {noCost && qty ? <Text color="secondary">{NO_COST}</Text> : <Text weight={strong ? 'bold' : undefined}>{dollars ? money(dollars) : '—'}</Text>}
       {qty !== undefined && qty !== 0 && <Text type="supporting" color="secondary">{cases(qty)}</Text>}
     </VStack>
   )
@@ -126,6 +126,10 @@ export function BalancesPage({ storeId, storeName }: { storeId: number; storeNam
           <div style={{ width: 260 }}><TextInput label="Search" isLabelHidden placeholder="Find an item" value={search} onChange={(v) => { setSearch(v); setPage(1) }} size="lg" /></div>
           <Text color="secondary">Biggest usage first</Text>
         </HStack>
+        {data.items_without_cost > 0 && (
+          <Banner status="warning" title={`${data.items_without_cost} item${data.items_without_cost === 1 ? ' has' : 's have'} no cost yet, so the dollar totals leave them out`}
+            description="Quantities still count. An admin can find them under Item catalog → Use → Missing cost." />
+        )}
         <Panel>
           <Table
             data={pageRows}
@@ -138,17 +142,17 @@ export function BalancesPage({ storeId, storeName }: { storeId: number; storeNam
                 renderCell: (i) => (
                   <VStack gap={0}>
                     <Text weight="semibold">{i.item}</Text>
-                    <Text type="supporting" color="secondary">{i.category}{i.last_counted ? ` · counted ${shortDate(i.last_counted)}` : ' · not counted'}</Text>
+                    <Text type="supporting" color="secondary">{i.case_cost === null ? 'No cost · ' : ''}{i.category}{i.last_counted ? ` · counted ${shortDate(i.last_counted)}` : ' · not counted'}</Text>
                   </VStack>
                 ),
               },
-              { key: 'beginning', header: 'Beginning', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.beginning} qty={i.beginning_qty} /> },
-              { key: 'purchases', header: 'Purchases', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.purchases} qty={i.purchases_qty} /> },
-              { key: 'transfers_in', header: 'In', align: 'end', width: proportional(0.7), renderCell: (i) => <Cell dollars={i.transfers_in} qty={i.transfers_in_qty} /> },
-              { key: 'transfers_out', header: 'Out', align: 'end', width: proportional(0.7), renderCell: (i) => <Cell dollars={i.transfers_out} qty={i.transfers_out_qty} /> },
-              { key: 'waste', header: 'Waste', align: 'end', width: proportional(0.7), renderCell: (i) => <Cell dollars={i.waste} qty={i.waste_qty} /> },
-              { key: 'ending', header: 'Ending', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.ending} qty={i.ending_qty} /> },
-              { key: 'usage', header: 'Usage', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.usage} qty={i.usage_qty} strong /> },
+              { key: 'beginning', header: 'Beginning', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.beginning} qty={i.beginning_qty} noCost={i.case_cost === null} /> },
+              { key: 'purchases', header: 'Purchases', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.purchases} qty={i.purchases_qty} noCost={i.case_cost === null} /> },
+              { key: 'transfers_in', header: 'In', align: 'end', width: proportional(0.7), renderCell: (i) => <Cell dollars={i.transfers_in} qty={i.transfers_in_qty} noCost={i.case_cost === null} /> },
+              { key: 'transfers_out', header: 'Out', align: 'end', width: proportional(0.7), renderCell: (i) => <Cell dollars={i.transfers_out} qty={i.transfers_out_qty} noCost={i.case_cost === null} /> },
+              { key: 'waste', header: 'Waste', align: 'end', width: proportional(0.7), renderCell: (i) => <Cell dollars={i.waste} qty={i.waste_qty} noCost={i.case_cost === null} /> },
+              { key: 'ending', header: 'Ending', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.ending} qty={i.ending_qty} noCost={i.case_cost === null} /> },
+              { key: 'usage', header: 'Usage', align: 'end', width: proportional(0.9), renderCell: (i) => <Cell dollars={i.usage} qty={i.usage_qty} noCost={i.case_cost === null} strong /> },
             ]}
           />
         </Panel>
